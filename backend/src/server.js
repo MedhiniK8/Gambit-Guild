@@ -6,6 +6,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import fsSync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import nodemailer from 'nodemailer';
@@ -153,7 +154,25 @@ app.use((error, req, res, next) => { console.error(error); res.status(500).json(
 async function initializeDatabase() {
   if (!env.JWT_SECRET) throw new Error('JWT_SECRET is required. Copy backend/.env.example to backend/.env first.');
   if (!env.DB_HOST || !env.DB_USER || !env.DB_NAME) throw new Error('DB_HOST, DB_USER, and DB_NAME are required. Copy backend/.env.example to backend/.env first.');
-  const connectionOptions = { host: env.DB_HOST, port: Number(env.DB_PORT || 3306), user: env.DB_USER, password: env.DB_PASSWORD || '' };
+  
+const connectionOptions = {
+  host: env.DB_HOST,
+  port: Number(env.DB_PORT || 3306),
+  user: env.DB_USER,
+  password: env.DB_PASSWORD || '',
+  ...(env.DB_SSL === 'true'
+    ? {
+        ssl: {
+          ca: fsSync.readFileSync(
+            path.join(__dirname, '..', 'certs', 'ca.pem'),
+            'utf8'
+          ),
+          rejectUnauthorized: true
+        }
+      }
+    : {})
+};
+
   const databaseName = env.DB_NAME.replace(/[^a-zA-Z0-9_$]/g, '');
   if (env.DB_CREATE_DATABASE !== 'false') {
     const bootstrap = await mysql.createConnection(connectionOptions);
