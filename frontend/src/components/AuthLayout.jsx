@@ -1,0 +1,3 @@
+import { Link } from 'react-router-dom';
+import Brand from './Brand';
+export default function AuthLayout({ children, eyebrow = 'A considered place to play', title, description }) { return <main className="auth-shell"><aside className="auth-art"><Brand light /><div className="art-copy"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div><div className="art-board" aria-hidden="true"><span>♜</span><span>♞</span><span>♝</span><span>♛</span><span>♚</span><span>♝</span><span>♞</span><span>♜</span></div><p className="art-note">Your next move starts here.</p></aside><section className="auth-panel"><div className="mobile-brand"><Brand /></div>{children}<Link className="back-link" to="/">← Back to home</Link></section></main>; }

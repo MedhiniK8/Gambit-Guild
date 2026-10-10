@@ -1,0 +1,42 @@
+node_modules/
+**/node_modules/
+
+dist/
+build/
+
+.env
+**/.env
+**/.env.*
+!**/.env.example
+*.env
+
+*.log
+logs/
+
+# Local secrets and credential material
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+*.secrets
+*.credentials
+*.token
+credentials*.json
+secrets*.json
+service-account*.json
+**/credentials/
+**/secrets/
+
+# Coverage and temporary tooling output
+coverage/
+.nyc_output/
+
+# IDE and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+
+backend/.mail-preview/
