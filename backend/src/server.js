@@ -6,10 +6,10 @@ import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fsSync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import nodemailer from 'nodemailer';
+import { loadDatabaseCa } from './databaseCa.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -154,7 +154,7 @@ app.use((error, req, res, next) => { console.error(error); res.status(500).json(
 async function initializeDatabase() {
   if (!env.JWT_SECRET) throw new Error('JWT_SECRET is required. Copy backend/.env.example to backend/.env first.');
   if (!env.DB_HOST || !env.DB_USER || !env.DB_NAME) throw new Error('DB_HOST, DB_USER, and DB_NAME are required. Copy backend/.env.example to backend/.env first.');
-  
+
 const connectionOptions = {
   host: env.DB_HOST,
   port: Number(env.DB_PORT || 3306),
@@ -163,10 +163,10 @@ const connectionOptions = {
   ...(env.DB_SSL === 'true'
     ? {
         ssl: {
-          ca: fsSync.readFileSync(
-            path.join(__dirname, '..', 'certs', 'ca.pem'),
-            'utf8'
-          ),
+          ca: loadDatabaseCa({
+            envValue: env.DB_CA_CERT,
+            localPath: path.join(__dirname, '..', 'certs', 'ca.pem')
+          }),
           rejectUnauthorized: true
         }
       }
