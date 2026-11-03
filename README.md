@@ -1,6 +1,19 @@
 # Gambit Guild
 
-An initial chess platform foundation focused on secure authentication and user management.
+A chess platform with verified user accounts, public tournament browsing, and organizer tournament publishing.
+
+## Roles and tournaments
+
+- Public sign-up supports Player, Parent, and Chief Arbitor. Existing Arbitor accounts and pending registrations migrate to Chief Arbitor on backend startup.
+- The backend seeds `organizer.gambitguild@gmail.com` with the initial password supplied for this project. Set `ORGANIZER_SEED_PASSWORD` to override the initial password before first startup. Subsequent startups preserve the account's password.
+- Login opens Home. The main navigation includes Home, Tournaments, About us, and Settings. Organizer accounts also see Admin options, where they can add tournaments.
+- Tournament details, upcoming/past filters, brochures, and images are public. Tournaments and attachments are stored in MySQL, including on deployments with ephemeral filesystems.
+- A brochure can be a PDF, PNG or JPEG (up to 1.5 MB). Up to three PNG/JPEG images can be attached (750 KB each); the combined limit is 3 MB.
+- Tournament times are stored in UTC and displayed in IST. An event becomes past when its start time passes.
+- Upcoming tournament registration requires a signed-in Player account. The form includes player, rating, payment, contact, and Aadhaar fields. Its Register button is intentionally disabled; no registration data or identity documents are submitted or stored yet.
+- Account profile and password changes are under Settings. Existing administrator invitations remain available to administrator accounts there.
+
+With the backend running, run `npm run test:integration --prefix backend` to verify the tournament API against the configured database. The check creates and removes its own temporary player and tournament fixtures.
 
 ## Run locally
 

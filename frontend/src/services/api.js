@@ -5,10 +5,12 @@ const request = async (path, options = {}) => {
   try {
     response = await fetch(`${apiBaseUrl}/api${path}`, { headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers }, ...options });
   } catch {
-    throw new Error('The authentication service is unavailable. Start the backend and check its MySQL connection.');
+    throw new Error('The Gambit Guild service is unavailable. Start the backend and check its MySQL connection.');
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(body.error || 'Request failed.'); error.fields = body.fields; throw error; }
   return body;
 };
 export const api = { get: (path) => request(path), post: (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) }) };
+
+export const assetUrl = (url) => `${apiBaseUrl}${url}`;
