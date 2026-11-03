@@ -15,12 +15,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
 const app = express();
 const port = Number(env.PORT || 4000);
-const allowedRoles = new Set(['PLAYER', 'PARENT', 'ARBITOR']);
+const allowedRoles = new Set(['PLAYER', 'PARENT', 'CHIEF_ARBITOR']);
 let pool;
 let databaseReady;
 
 app.use(cors({ origin: env.CLIENT_URL || 'http://localhost:5173' }));
-app.use(express.json({ limit: '20kb' }));
+app.use(express.json({ limit: '5mb' }));
 app.use((req, res, next) => Promise.resolve(databaseReady).then(() => next()).catch(next));
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -136,6 +136,70 @@ app.post('/api/auth/change-password', auth, asyncRoute(async (req, res) => {
 
 app.get('/api/user/profile', auth, (req, res) => res.json({ user: publicUser(req.user) }));
 
+function organizerOnly(req, res, next) {
+  if (req.user?.role !== 'ORGANIZER') return res.status(403).json({ error: 'Organizer access required.' });
+  next();
+}
+
+const tournamentSelect = `SELECT t.*, (t.starts_at >= UTC_TIMESTAMP()) AS upcoming FROM tournaments t`;
+const publicTournament = (row) => ({ id: row.id, name: row.name, venue: row.venue,
+  startsAt: `${row.starts_at.replace(' ', 'T')}Z`, prizePool: row.prize_pool,
+  associations: row.associations, description: row.description, upcoming: Boolean(row.upcoming) });
+
+app.get('/api/tournaments', asyncRoute(async (req, res) => {
+  const filter = req.query.status;
+  if (filter && !['upcoming', 'past', 'all'].includes(filter)) return res.status(400).json({ error: 'Invalid tournament filter.' });
+  const where = filter === 'upcoming' ? ' WHERE t.starts_at >= UTC_TIMESTAMP()' : filter === 'past' ? ' WHERE t.starts_at < UTC_TIMESTAMP()' : '';
+  const [rows] = await pool.query(`${tournamentSelect}${where} ORDER BY t.starts_at ${filter === 'past' ? 'DESC' : 'ASC'}`);
+  res.json({ tournaments: rows.map(publicTournament) });
+}));
+
+app.get('/api/tournaments/:id', asyncRoute(async (req, res) => {
+  const [rows] = await pool.query(`${tournamentSelect} WHERE t.id = ?`, [req.params.id]);
+  if (!rows[0]) return res.status(404).json({ error: 'Tournament not found.' });
+  const [assets] = await pool.query('SELECT id, kind, name, mime_type FROM tournament_assets WHERE tournament_id = ? ORDER BY id', [rows[0].id]);
+  res.json({ tournament: { ...publicTournament(rows[0]), assets: assets.map((asset) => ({ id: asset.id, kind: asset.kind, name: asset.name, mimeType: asset.mime_type, url: `/api/tournament-assets/${asset.id}` })) } });
+}));
+
+app.get('/api/tournament-assets/:id', asyncRoute(async (req, res) => {
+  const [rows] = await pool.query('SELECT mime_type, content FROM tournament_assets WHERE id = ?', [req.params.id]);
+  if (!rows[0]) return res.status(404).json({ error: 'Attachment not found.' });
+  res.set('X-Content-Type-Options', 'nosniff').type(rows[0].mime_type).send(rows[0].content);
+}));
+
+app.post('/api/tournaments', auth, organizerOnly, asyncRoute(async (req, res) => {
+  const text = (key) => typeof req.body[key] === 'string' ? req.body[key].trim() : '';
+  const name = text('name'), venue = text('venue'), associations = text('associations');
+  const description = text('description'), prizePool = text('prizePool');
+  const startsAt = new Date(text('startsAt'));
+  if (!name || name.length > 200 || !venue || venue.length > 300 || !associations || associations.length > 500 || description.length > 5000 || prizePool.length > 100 || !Number.isFinite(startsAt.getTime()) || startsAt.getUTCFullYear() < 1900 || startsAt.getUTCFullYear() > 2100) {
+    return res.status(400).json({ error: 'Enter a tournament name, venue, valid date and time, and organizing associations within the field limits.' });
+  }
+  const attachments = req.body.attachments ?? [];
+  if (!Array.isArray(attachments) || attachments.length > 4 || attachments.filter((file) => file?.kind === 'BROCHURE').length > 1 || attachments.filter((file) => file?.kind === 'IMAGE').length > 3) return res.status(400).json({ error: 'Attach one brochure and up to three images.' });
+  let total = 0;
+  const files = [];
+  for (const file of attachments) {
+    if (!file || !['BROCHURE', 'IMAGE'].includes(file.kind) || typeof file.name !== 'string' || !file.name.trim() || file.name.length > 200 || typeof file.data !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(file.data)) return res.status(400).json({ error: 'Invalid attachment.' });
+    const content = Buffer.from(file.data, 'base64');
+    const pdf = content.subarray(0, 5).toString() === '%PDF-';
+    const png = content.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const jpeg = content[0] === 255 && content[1] === 216 && content[2] === 255;
+    const validType = file.mimeType === 'application/pdf' && pdf || file.mimeType === 'image/png' && png || file.mimeType === 'image/jpeg' && jpeg;
+    total += content.length;
+    if (!validType || file.kind === 'IMAGE' && pdf || !content.length || content.length > (file.kind === 'BROCHURE' ? 1500000 : 750000) || total > 3000000) return res.status(400).json({ error: 'Use PDF, PNG or JPEG brochures (max 1.5 MB), PNG/JPEG images (max 750 KB each), and max 3 MB total.' });
+    files.push({ ...file, content });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [result] = await connection.query('INSERT INTO tournaments (name, venue, starts_at, prize_pool, associations, description, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)', [name, venue, startsAt.toISOString().slice(0, 19).replace('T', ' '), prizePool, associations, description, req.user.id]);
+    for (const file of files) await connection.query('INSERT INTO tournament_assets (tournament_id, kind, name, mime_type, content) VALUES (?, ?, ?, ?, ?)', [result.insertId, file.kind, file.name, file.mimeType, file.content]);
+    await connection.commit();
+    res.status(201).json({ id: result.insertId, message: 'Tournament added.' });
+  } catch (error) { await connection.rollback(); throw error; } finally { connection.release(); }
+}));
+
 app.post('/api/admin/invite', auth, adminOnly, asyncRoute(async (req, res) => {
   const email = cleanEmail(req.body.email); if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
   const [target] = await pool.query('SELECT id FROM users WHERE email=?', [email]); if (!target[0]) return res.status(404).json({ error: 'That email must belong to a verified account.' }); if (email === req.user.email) return res.status(400).json({ error: 'You already have administrator access.' });
@@ -149,7 +213,7 @@ app.post('/api/admin/accept-invite', auth, asyncRoute(async (req, res) => {
   await pool.query('UPDATE users SET role="ADMIN", updated_at=NOW() WHERE id=?', [req.user.id]); await pool.query('UPDATE admin_invitations SET accepted_at=NOW() WHERE id=?', [invite.id]); res.json({ message: 'Admin access granted.' });
 }));
 
-app.use((error, req, res, next) => { console.error(error); res.status(500).json({ error: 'Something went wrong. Please try again.' }); });
+app.use((error, req, res, next) => { console.error(error); res.status(error.status === 413 ? 413 : 500).json({ error: error.status === 413 ? 'Attachments are too large. Maximum total file size is 3 MB.' : 'Something went wrong. Please try again.' }); });
 
 async function initializeDatabase() {
   if (!env.JWT_SECRET) throw new Error('JWT_SECRET is required. Copy backend/.env.example to backend/.env first.');
@@ -179,9 +243,26 @@ const connectionOptions = {
     await bootstrap.query(`CREATE DATABASE IF NOT EXISTS \`${databaseName}\``);
     await bootstrap.end();
   }
-  pool = mysql.createPool({ ...connectionOptions, database: databaseName, waitForConnections: true, connectionLimit: 10 });
+  pool = mysql.createPool({ ...connectionOptions, database: databaseName, waitForConnections: true, connectionLimit: 10, dateStrings: true });
   const schema = await fs.readFile(path.join(__dirname, '..', 'schema.sql'), 'utf8');
   for (const statement of schema.split(';').map((part) => part.trim()).filter(Boolean)) await pool.query(statement);
+  // Expand first so existing Arbitor accounts and pending registrations can be migrated safely.
+  for (const table of ['users', 'pending_registrations']) {
+    const [columns] = await pool.query(`SHOW COLUMNS FROM ${table} LIKE 'role'`);
+    if (columns[0].Type.includes("'CHIEF_ARBITOR'") && !columns[0].Type.includes("'ARBITOR'") && (table !== 'users' || columns[0].Type.includes("'ORGANIZER'"))) continue;
+    const extra = table === 'users' ? ", 'ORGANIZER', 'ADMIN'" : '';
+    await pool.query(`ALTER TABLE ${table} MODIFY role ENUM('PLAYER', 'PARENT', 'ARBITOR', 'CHIEF_ARBITOR'${extra}) NOT NULL DEFAULT 'PLAYER'`);
+    await pool.query(`UPDATE ${table} SET role = 'CHIEF_ARBITOR' WHERE role = 'ARBITOR'`);
+    await pool.query(`ALTER TABLE ${table} MODIFY role ENUM('PLAYER', 'PARENT', 'CHIEF_ARBITOR'${extra}) NOT NULL DEFAULT 'PLAYER'`);
+  }
+  const organizerEmail = 'organizer.gambitguild@gmail.com';
+  const [organizers] = await pool.query('SELECT id FROM users WHERE email = ?', [organizerEmail]);
+  if (!organizers.length) {
+    await pool.query('INSERT INTO users (name, email, password_hash, role, email_verified_at) VALUES (?, ?, ?, ?, NOW())', ['Gambit Guild Organizer', organizerEmail, await bcrypt.hash(env.ORGANIZER_SEED_PASSWORD || 'organizer@1234', 12), 'ORGANIZER']);
+  } else {
+    await pool.query("UPDATE users SET role = 'ORGANIZER', email_verified_at = COALESCE(email_verified_at, NOW()) WHERE email = ?", [organizerEmail]);
+  }
+  await pool.query('DELETE FROM pending_registrations WHERE email = ?', [organizerEmail]);
 }
 
 databaseReady = initializeDatabase();
