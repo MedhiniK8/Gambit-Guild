@@ -5,7 +5,7 @@ const request = async (path, options = {}) => {
   try {
     response = await fetch(`${apiBaseUrl}/api${path}`, { headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers }, ...options });
   } catch {
-    throw new Error('The Gambit Guild service is unavailable. Start the backend and check its MySQL connection.');
+    throw new Error('The Gambit Guild service is unavailable. Start the backend and check its MongoDB connection.');
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(body.error || 'Request failed.'); error.fields = body.fields; throw error; }
