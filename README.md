@@ -1,4 +1,4 @@
-# Gambit Guild
+# Gambit Guild(Chess)
 
 A chess platform with verified user accounts, public tournament browsing, and organizer tournament publishing. The backend uses MongoDB Atlas and starts with a fresh database; historical MySQL data is not imported.
 
