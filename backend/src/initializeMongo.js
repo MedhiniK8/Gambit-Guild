@@ -1,0 +1,73 @@
+import { connectMongoClient, getMongoDatabase } from './mongoClient.js';
+
+const collectionNames = [
+  'users',
+  'pending_registrations',
+  'password_reset_tokens',
+  'admin_invitations',
+  'tournaments',
+  'tournament_assets'
+];
+
+const indexes = [
+  { collection: 'users', key: { email: 1 }, options: { unique: true, name: 'uq_users_email' } },
+  { collection: 'pending_registrations', key: { email: 1 }, options: { unique: true, name: 'uq_pending_registrations_email' } },
+  { collection: 'password_reset_tokens', key: { tokenHash: 1 }, options: { unique: true, name: 'uq_reset_token_hash' } },
+  { collection: 'password_reset_tokens', key: { userId: 1 }, options: { name: 'idx_reset_user' } },
+  { collection: 'admin_invitations', key: { tokenHash: 1 }, options: { unique: true, name: 'uq_invitation_token_hash' } },
+  { collection: 'admin_invitations', key: { invitedEmail: 1 }, options: { name: 'idx_invitation_email' } },
+  { collection: 'admin_invitations', key: { invitedBy: 1 }, options: { name: 'idx_invitation_inviter' } },
+  { collection: 'tournaments', key: { startsAt: 1 }, options: { name: 'idx_tournament_start' } },
+  { collection: 'tournaments', key: { createdBy: 1 }, options: { name: 'idx_tournament_creator' } },
+  { collection: 'tournament_assets', key: { tournamentId: 1, _id: 1 }, options: { name: 'idx_assets_tournament_order' } }
+];
+
+function isNamespaceExistsError(error) {
+  return error?.code === 48;
+}
+
+export function createMongoInitializer({
+  connect = connectMongoClient,
+  getDatabase = getMongoDatabase
+} = {}) {
+  return async function initializeMongo() {
+    try {
+      await connect();
+    } catch (error) {
+      if (
+        error?.message === 'MONGODB_URI is required to use MongoDB.' ||
+        error?.message === 'MONGODB_URI is invalid. Unable to create MongoDB client.'
+      ) {
+        throw error;
+      }
+      throw new Error('MongoDB initialization could not connect. Check MONGODB_URI and Atlas network access.');
+    }
+
+    let database;
+    try {
+      database = getDatabase();
+    } catch {
+      throw new Error('MongoDB initialization could not access the configured database.');
+    }
+
+    for (const name of collectionNames) {
+      try {
+        await database.createCollection(name);
+      } catch (error) {
+        if (!isNamespaceExistsError(error)) {
+          throw new Error(`MongoDB initialization failed while creating collection "${name}".`);
+        }
+      }
+    }
+
+    for (const { collection, key, options } of indexes) {
+      try {
+        await database.collection(collection).createIndex(key, options);
+      } catch {
+        throw new Error(`MongoDB initialization failed while creating index "${options.name}" on collection "${collection}".`);
+      }
+    }
+  };
+}
+
+export const initializeMongo = createMongoInitializer();
