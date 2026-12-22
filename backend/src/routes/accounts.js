@@ -2,8 +2,9 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
+import { createRateLimiter, defaultRateLimitConfig } from '../rateLimiter.js';
+import { ACCOUNT_ROLES, PUBLIC_REGISTRATION_ROLES } from '../auth/roles.js';
 
-const allowedRoles = new Set(['PLAYER', 'PARENT', 'CHIEF_ARBITOR']);
 const cleanEmail = (value) => String(value || '').trim().toLowerCase();
 const hashToken = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const newToken = (bytes = 32) => crypto.randomBytes(bytes).toString('hex');
@@ -27,8 +28,14 @@ export function createAuthMiddleware({ accounts, jwtSecret }) {
       if (!Number.isSafeInteger(payload.sub) || payload.sub <= 0) {
         return res.status(401).json({ error: 'Authentication required.' });
       }
+      if (payload.ver !== undefined && (!Number.isSafeInteger(payload.ver) || payload.ver < 0)) {
+        return res.status(401).json({ error: 'Authentication required.' });
+      }
       const user = await accounts.findUserById(payload.sub);
       if (!user) return res.status(401).json({ error: 'Authentication required.' });
+      const currentTokenVersion = Number.isSafeInteger(user.tokenVersion) && user.tokenVersion >= 0 ? user.tokenVersion : 0;
+      const tokenVersion = payload.ver === undefined ? 0 : payload.ver;
+      if (tokenVersion !== currentTokenVersion) return res.status(401).json({ error: 'Authentication required.' });
       req.user = {
         id: user._id,
         name: user.name,
@@ -49,24 +56,33 @@ export function createAccountRouter({
   sendMail,
   clientUrl = 'http://localhost:5173',
   passwords = bcrypt,
-  now = () => new Date()
+  now = () => new Date(),
+  rateLimitOptions = {}
 }) {
   const router = express.Router();
   const auth = createAuthMiddleware({ accounts, jwtSecret });
   const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
   const expiry = (minutes) => new Date(now().getTime() + minutes * 60 * 1000);
-  const signUser = (user) => jwt.sign({ sub: user._id }, jwtSecret, { expiresIn: '7d' });
+  const signUser = (user) => jwt.sign({
+    sub: user._id,
+    ver: Number.isSafeInteger(user.tokenVersion) && user.tokenVersion >= 0 ? user.tokenVersion : 0
+  }, jwtSecret, { expiresIn: '7d' });
+  const limiter = (name) => createRateLimiter({
+    ...(defaultRateLimitConfig[name]),
+    ...(rateLimitOptions[name] || {})
+  });
+  const limits = Object.fromEntries(Object.keys(defaultRateLimitConfig).map((name) => [name, limiter(name)]));
 
-  router.post('/auth/register', asyncRoute(async (req, res) => {
+  router.post('/auth/register', limits.register, asyncRoute(async (req, res) => {
     const name = String(req.body.name || '').trim();
     const email = cleanEmail(req.body.email);
     const password = String(req.body.password || '');
     const confirmPassword = String(req.body.confirmPassword || '');
-    const role = String(req.body.role || 'PLAYER').toUpperCase();
+    const role = String(req.body.role || ACCOUNT_ROLES.PLAYER).toUpperCase();
     const errors = {};
     if (name.length < 2 || name.length > 100) errors.name = 'Name must be between 2 and 100 characters.';
     if (!isValidEmail(email)) errors.email = 'Enter a valid email address.';
-    if (!allowedRoles.has(role)) errors.role = 'Choose a valid account type.';
+    if (!PUBLIC_REGISTRATION_ROLES.has(role)) errors.role = 'Choose a valid account type.';
     const pwError = passwordError(password);
     if (pwError) errors.password = pwError;
     if (password !== confirmPassword) errors.confirmPassword = 'Passwords do not match.';
@@ -95,7 +111,7 @@ export function createAccountRouter({
     res.status(202).json({ message: 'Verification code sent.', email });
   }));
 
-  router.post('/auth/verify-email', asyncRoute(async (req, res) => {
+  router.post('/auth/verify-email', limits.verifyEmail, asyncRoute(async (req, res) => {
     const email = cleanEmail(req.body.email);
     const code = String(req.body.code || '').trim();
     const pending = await accounts.findPendingRegistration(email);
@@ -121,7 +137,7 @@ export function createAccountRouter({
     res.json({ message: 'Email verified successfully. Account created.' });
   }));
 
-  router.post('/auth/resend-verification', asyncRoute(async (req, res) => {
+  router.post('/auth/resend-verification', limits.resendVerification, asyncRoute(async (req, res) => {
     const email = cleanEmail(req.body.email);
     const pending = await accounts.findPendingRegistration(email);
     if (!pending) {
@@ -146,11 +162,11 @@ export function createAccountRouter({
     res.json({ message: 'A new verification code has been sent.' });
   }));
 
-  router.post('/auth/login', asyncRoute(async (req, res) => {
+  router.post('/auth/login', limits.login, asyncRoute(async (req, res) => {
     const email = cleanEmail(req.body.email);
     const password = String(req.body.password || '');
     const user = await accounts.findUserByEmail(email);
-    if (!user || !(await passwords.compare(password, user.passwordHash))) {
+    if (!user || !user.emailVerifiedAt || !(await passwords.compare(password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     const account = {
@@ -159,12 +175,13 @@ export function createAccountRouter({
       name: user.name,
       email: user.email,
       role: user.role,
-      email_verified_at: user.emailVerifiedAt
+      email_verified_at: user.emailVerifiedAt,
+      tokenVersion: Number.isSafeInteger(user.tokenVersion) && user.tokenVersion >= 0 ? user.tokenVersion : 0
     };
     res.json({ token: signUser(account), user: publicUser(account) });
   }));
 
-  router.post('/auth/forgot-password', asyncRoute(async (req, res) => {
+  router.post('/auth/forgot-password', limits.forgotPassword, asyncRoute(async (req, res) => {
     const email = cleanEmail(req.body.email);
     const generic = 'If an account exists for this email, a password reset link has been sent.';
     const token = newToken();
@@ -182,7 +199,7 @@ export function createAccountRouter({
     res.json({ message: generic });
   }));
 
-  router.post('/auth/reset-password', asyncRoute(async (req, res) => {
+  router.post('/auth/reset-password', limits.resetPassword, asyncRoute(async (req, res) => {
     const token = String(req.body.token || '');
     const password = String(req.body.password || '');
     const confirmPassword = String(req.body.confirmPassword || '');
@@ -219,39 +236,12 @@ export function createAccountRouter({
 
   router.get('/user/profile', auth, (req, res) => res.json({ user: publicUser(req.user) }));
 
-  router.post('/admin/invite', auth, asyncRoute(async (req, res) => {
-    if (req.user.role !== 'ADMIN') return res.status(403).json({ error: 'Administrator access required.' });
-    const email = cleanEmail(req.body.email);
-    if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
-    if (!(await accounts.findUserByEmail(email))) {
-      return res.status(404).json({ error: 'That email must belong to a verified account.' });
-    }
-    if (email === req.user.email) return res.status(400).json({ error: 'You already have administrator access.' });
-
-    const token = newToken();
-    await accounts.createInvitation({
-      invitedEmail: email,
-      invitedBy: req.user.id,
-      tokenHash: hashToken(token),
-      expiresAt: expiry(72)
-    });
-    const link = `${clientUrl}/admin-invite/${token}`;
-    await sendMail({
-      to: email,
-      subject: 'You are invited to administer Gambit Guild',
-      text: `You have been invited to become an administrator of Gambit Guild. Accept here: ${link}`,
-      html: `<p>You have been invited to become an administrator of Gambit Guild.</p><p><a href="${link}">Accept admin invitation</a></p>`
-    });
-    res.json({ message: 'Invitation sent.' });
+  router.post('/admin/invite', limits.adminInvite, auth, asyncRoute(async (req, res) => {
+    res.status(410).json({ error: 'Administrator invitations are no longer available.' });
   }));
 
   router.post('/admin/accept-invite', auth, asyncRoute(async (req, res) => {
-    const token = String(req.body.token || '');
-    const accepted = await accounts.acceptInvitation(hashToken(token), req.user.email, req.user.id);
-    if (!accepted) {
-      return res.status(400).json({ error: 'This invitation is invalid, expired, or belongs to another account.' });
-    }
-    res.json({ message: 'Admin access granted.' });
+    res.status(410).json({ error: 'Administrator invitations are no longer available.' });
   }));
 
   return router;

@@ -1,19 +1,9 @@
 import express from 'express';
-
-function parseNumericId(value) {
-  if (!/^[1-9]\d*$/.test(value)) return null;
-  const id = Number(value);
-  return Number.isSafeInteger(id) ? id : null;
-}
+import { parseTournamentId, requireOrganizer } from '../middleware/authorization.js';
 
 export function createTournamentRouter({ tournaments, auth, now = () => new Date() }) {
   const router = express.Router();
   const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
-
-  function organizerOnly(req, res, next) {
-    if (req.user?.role !== 'ORGANIZER') return res.status(403).json({ error: 'Organizer access required.' });
-    next();
-  }
 
   router.get('/tournaments', asyncRoute(async (req, res) => {
     const filter = req.query.status;
@@ -24,20 +14,20 @@ export function createTournamentRouter({ tournaments, auth, now = () => new Date
   }));
 
   router.get('/tournaments/:id', asyncRoute(async (req, res) => {
-    const id = parseNumericId(req.params.id);
+    const id = parseTournamentId(req.params.id);
     const tournament = id === null ? null : await tournaments.getTournament(id);
     if (!tournament) return res.status(404).json({ error: 'Tournament not found.' });
     res.json({ tournament });
   }));
 
   router.get('/tournament-assets/:id', asyncRoute(async (req, res) => {
-    const id = parseNumericId(req.params.id);
+    const id = parseTournamentId(req.params.id);
     const asset = id === null ? null : await tournaments.getAsset(id);
     if (!asset) return res.status(404).json({ error: 'Attachment not found.' });
     res.set('X-Content-Type-Options', 'nosniff').type(asset.mimeType).send(toBuffer(asset.content));
   }));
 
-  router.post('/tournaments', auth, organizerOnly, asyncRoute(async (req, res) => {
+  router.post('/tournaments', auth, requireOrganizer(), asyncRoute(async (req, res) => {
     const text = (key) => typeof req.body[key] === 'string' ? req.body[key].trim() : '';
     const name = text('name');
     const venue = text('venue');

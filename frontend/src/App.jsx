@@ -9,8 +9,9 @@ import ProtectedRoute from './components/ProtectedRoute';
 import { useAuth } from './context/AuthContext';
 import { api } from './services/api';
 import { SiteLayout, Tournaments, TournamentDetails, TournamentRegistration, OrganizerAdmin, About } from './pages/Tournaments';
+import { PUBLIC_REGISTRATION_ROLES } from './constants/roles';
 
-const roles = [{ value: 'PLAYER', label: 'Player' }, { value: 'PARENT', label: 'Parent' }, { value: 'CHIEF_ARBITOR', label: 'Chief Arbitor' }];
+const roles = PUBLIC_REGISTRATION_ROLES;
 function useForm(initial) { const [form, setForm] = useState(initial); const update = (e) => setForm((current) => ({ ...current, [e.target.name]: e.target.value })); return [form, update, setForm]; }
 function Submit({ children, busy }) { return <button className="button button-primary" disabled={busy}>{busy ? 'Working...' : children}<ArrowRight size={17} /></button>; }
 

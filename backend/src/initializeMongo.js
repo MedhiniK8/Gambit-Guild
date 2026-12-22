@@ -1,4 +1,5 @@
 import { connectMongoClient, getMongoDatabase } from './mongoClient.js';
+import { ACCOUNT_ROLES, LEGACY_ROLES } from './auth/roles.js';
 
 const collectionNames = [
   'users',
@@ -24,6 +25,18 @@ const indexes = [
 
 function isNamespaceExistsError(error) {
   return error?.code === 48;
+}
+
+async function migrateLegacyRoles(database) {
+  const migration = { $set: { role: ACCOUNT_ROLES.CHIEF_ARBITER } };
+  await database.collection('users').updateMany(
+    { role: LEGACY_ROLES.CHIEF_ARBITOR },
+    migration
+  );
+  await database.collection('pending_registrations').updateMany(
+    { role: LEGACY_ROLES.CHIEF_ARBITOR },
+    migration
+  );
 }
 
 export function createMongoInitializer({
@@ -67,6 +80,8 @@ export function createMongoInitializer({
         throw new Error(`MongoDB initialization failed while creating index "${options.name}" on collection "${collection}".`);
       }
     }
+
+    await migrateLegacyRoles(database);
   };
 }
 

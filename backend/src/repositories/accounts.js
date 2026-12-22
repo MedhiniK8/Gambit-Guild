@@ -1,5 +1,6 @@
 import { getMongoClient, getMongoDatabase } from '../mongoClient.js';
 import { generateId } from '../idGenerator.js';
+import { ACCOUNT_ROLES, LEGACY_ROLES } from '../auth/roles.js';
 
 function duplicateEmailError(error) {
   if (error?.code !== 11000 || error.keyPattern?.email !== 1) return error;
@@ -36,7 +37,7 @@ export function createAccountsRepository({
     findUserById(id) {
       return users().findOne(
         { _id: id },
-        { projection: { _id: 1, name: 1, email: 1, role: 1, emailVerifiedAt: 1 } }
+        { projection: { _id: 1, name: 1, email: 1, role: 1, emailVerifiedAt: 1, tokenVersion: 1 } }
       );
     },
 
@@ -105,6 +106,7 @@ export function createAccountsRepository({
             email: currentPending.email,
             passwordHash: currentPending.passwordHash,
             role: currentPending.role,
+            tokenVersion: 0,
             emailVerifiedAt: timestamp,
             createdAt: timestamp,
             updatedAt: timestamp
@@ -137,7 +139,7 @@ export function createAccountsRepository({
     async updateUserPassword(id, passwordHash) {
       const result = await users().updateOne(
         { _id: id },
-        { $set: { passwordHash, updatedAt: now() } }
+        { $set: { passwordHash, updatedAt: now() }, $inc: { tokenVersion: 1 } }
       );
       return result.matchedCount === 1;
     },
@@ -200,7 +202,7 @@ export function createAccountsRepository({
 
         const updated = await users().updateOne(
           { _id: token.userId },
-          { $set: { passwordHash, updatedAt: timestamp } },
+          { $set: { passwordHash, updatedAt: timestamp }, $inc: { tokenVersion: 1 } },
           { session }
         );
         if (updated.matchedCount !== 1) {
@@ -248,7 +250,7 @@ export function createAccountsRepository({
 
         const promoted = await users().updateOne(
           { _id: userId },
-          { $set: { role: 'ADMIN', updatedAt: timestamp } },
+          { $set: { role: LEGACY_ROLES.ADMIN, updatedAt: timestamp } },
           { session }
         );
         if (promoted.matchedCount !== 1) return false;
@@ -269,26 +271,15 @@ export function createAccountsRepository({
       const timestamp = now();
       const collection = users();
       const existing = await collection.findOne({ email });
-      if (existing) {
-        const fieldsToSet = {};
-        if (existing.role !== 'ORGANIZER') fieldsToSet.role = 'ORGANIZER';
-        if (!existing.emailVerifiedAt) fieldsToSet.emailVerifiedAt = timestamp;
-        if (Object.keys(fieldsToSet).length) {
-          fieldsToSet.updatedAt = timestamp;
-          await collection.updateOne(
-            { _id: existing._id },
-            { $set: fieldsToSet }
-          );
-        }
-        return;
-      }
+      if (existing) return;
 
       const user = {
         _id: await allocateId('users'),
         name,
         email,
         passwordHash: await createPasswordHash(),
-        role: 'ORGANIZER',
+        role: ACCOUNT_ROLES.ORGANIZER,
+        tokenVersion: 0,
         emailVerifiedAt: timestamp,
         createdAt: timestamp,
         updatedAt: timestamp
@@ -298,12 +289,6 @@ export function createAccountsRepository({
         await collection.insertOne(user);
       } catch (error) {
         if (error?.code !== 11000) throw error;
-
-        const updated = await collection.updateOne(
-          { email },
-          { $set: { role: 'ORGANIZER', emailVerifiedAt: timestamp, updatedAt: timestamp } }
-        );
-        if (updated.matchedCount !== 1) throw error;
       }
     }
   };

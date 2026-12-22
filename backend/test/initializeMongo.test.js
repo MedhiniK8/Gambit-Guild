@@ -19,6 +19,7 @@ function createDatabase({ failIndex } = {}) {
   const collections = new Set();
   const collectionCreations = [];
   const indexCreations = [];
+  const roleMigrations = [];
   const destructiveCalls = [];
   const database = {
     async createCollection(name) {
@@ -37,6 +38,10 @@ function createDatabase({ failIndex } = {}) {
           if (options.name === failIndex) throw new Error('driver error with private connection data');
           return options.name;
         },
+        async updateMany(filter, update) {
+          roleMigrations.push([name, filter, update]);
+          return { matchedCount: 0, modifiedCount: 0 };
+        },
         async drop() { destructiveCalls.push(`${name}.drop`); },
         async dropIndex() { destructiveCalls.push(`${name}.dropIndex`); },
         async insertOne() { destructiveCalls.push(`${name}.insertOne`); },
@@ -46,11 +51,11 @@ function createDatabase({ failIndex } = {}) {
     async dropDatabase() { destructiveCalls.push('dropDatabase'); }
   };
 
-  return { database, collectionCreations, indexCreations, destructiveCalls };
+  return { database, collectionCreations, indexCreations, roleMigrations, destructiveCalls };
 }
 
 test('creates all six collections and the expected indexes through the manager', async () => {
-  const { database, collectionCreations, indexCreations } = createDatabase();
+  const { database, collectionCreations, indexCreations, roleMigrations } = createDatabase();
   const calls = [];
   const initializeMongo = createMongoInitializer({
     connect: async () => { calls.push('connect'); },
@@ -72,6 +77,10 @@ test('creates all six collections and the expected indexes through the manager',
     'tournament_assets'
   ]);
   assert.deepEqual(indexCreations, expectedIndexes);
+  assert.deepEqual(roleMigrations, [
+    ['users', { role: 'CHIEF_ARBITOR' }, { $set: { role: 'CHIEF_ARBITER' } }],
+    ['pending_registrations', { role: 'CHIEF_ARBITOR' }, { $set: { role: 'CHIEF_ARBITER' } }]
+  ]);
 });
 
 test('treats MongoDB error code 48 as an existing collection', async () => {

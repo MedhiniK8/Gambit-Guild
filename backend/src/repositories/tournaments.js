@@ -97,6 +97,15 @@ export function createTournamentsRepository({
     };
   }
 
+  async function findTournamentOwner(id) {
+    const document = await tournaments().findOne(
+      { _id: id },
+      { projection: { _id: 1, createdBy: 1 } }
+    );
+    if (!document) return null;
+    return { id: document._id, createdBy: document.createdBy };
+  }
+
   async function getAsset(id) {
     const asset = await assets().findOne({ _id: id });
     if (!asset) return null;
@@ -108,7 +117,7 @@ export function createTournamentsRepository({
     return asset;
   }
 
-  return { createTournament, listTournaments, getTournament, getAsset };
+  return { createTournament, listTournaments, getTournament, getAsset, findTournamentOwner };
 }
 
 function listTournamentById(document, timestamp) {

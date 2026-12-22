@@ -176,3 +176,19 @@ test('loads tournament assets in ID order and hides orphaned assets', async () =
   assert.equal(tournament.assets[0].url, '/api/tournament-assets/8');
   assert.equal(await repository.getAsset(10), null);
 });
+
+test('loads tournament ownership without exposing unrelated tournament fields', async () => {
+  const { repository } = createFakeMongo({
+    seed: {
+      tournaments: [{
+        _id: 12,
+        name: 'Private details',
+        createdBy: 17,
+        startsAt: new Date('2026-03-04T05:06:07Z')
+      }]
+    }
+  });
+
+  assert.deepEqual(await repository.findTournamentOwner(12), { id: 12, createdBy: 17 });
+  assert.equal(await repository.findTournamentOwner(404), null);
+});

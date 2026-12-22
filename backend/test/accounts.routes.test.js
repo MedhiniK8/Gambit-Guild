@@ -59,6 +59,7 @@ function createAccounts() {
         email: pending.email,
         passwordHash: pending.passwordHash,
         role: pending.role,
+        tokenVersion: 0,
         emailVerifiedAt: currentTime
       };
       state.users.push(user);
@@ -72,6 +73,7 @@ function createAccounts() {
       const user = state.users.find((item) => item._id === id);
       if (!user) return false;
       user.passwordHash = passwordHash;
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
       return true;
     },
     async issuePasswordReset(email, tokenHash, expiresAt) {
@@ -101,6 +103,7 @@ function createAccounts() {
       if (!user) throw new Error('Reset account missing.');
       token.usedAt = currentTime;
       user.passwordHash = passwordHash;
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
       return true;
     },
     async createInvitation(invitation) {
@@ -127,7 +130,7 @@ function createAccounts() {
   return { accounts, state };
 }
 
-async function createHarness({ accounts = createAccounts().accounts } = {}) {
+async function createHarness({ accounts = createAccounts().accounts, rateLimitOptions } = {}) {
   const mail = [];
   const passwords = {
     async hash(value) { return `hashed:${value}`; },
@@ -141,7 +144,8 @@ async function createHarness({ accounts = createAccounts().accounts } = {}) {
     clientUrl: 'http://localhost:5173',
     sendMail: async (message) => { mail.push(message); },
     passwords,
-    now: () => new Date(currentTime)
+    now: () => new Date(currentTime),
+    rateLimitOptions
   }));
   app.use((error, req, res, next) => {
     res.status(500).json({ error: 'Something went wrong.' });
@@ -205,6 +209,26 @@ test('registration normalizes email, hashes secrets, and preserves duplicate res
   });
   assert.equal(duplicate.status, 409);
   assert.equal(state.pendingWrites, 1);
+});
+
+test('public registration rejects privileged account roles', async (t) => {
+  const { accounts, state } = createAccounts();
+  const harness = await createHarness({ accounts });
+  t.after(() => harness.close());
+
+  for (const role of ['ORGANIZER', 'ARBITER', 'CHIEF_ARBITER']) {
+    const response = await harness.request('/auth/register', {
+      body: {
+        name: 'New Member',
+        email: `${role.toLowerCase()}@example.com`,
+        password: 'secure-password',
+        confirmPassword: 'secure-password',
+        role
+      }
+    });
+    assert.equal(response.status, 400);
+  }
+  assert.equal(state.pending.length, 0);
 });
 
 test('verification handles valid, invalid, and expired codes', async (t) => {
@@ -320,6 +344,96 @@ test('login signs a numeric subject and profile returns the expected user shape'
   assert.deepEqual(profile.data.user, login.data.user);
 });
 
+test('login rejects an unverified account without revealing account state', async (t) => {
+  const { accounts, state } = createAccounts();
+  state.users.push({
+    _id: 8675310,
+    name: 'Unverified Member',
+    email: 'unverified@example.com',
+    passwordHash: 'hashed:correct-password',
+    role: 'PLAYER'
+  });
+  const harness = await createHarness({ accounts });
+  t.after(() => harness.close());
+
+  const response = await harness.request('/auth/login', {
+    body: { email: 'unverified@example.com', password: 'correct-password' }
+  });
+  assert.equal(response.status, 401);
+  assert.deepEqual(response.data, { error: 'Invalid email or password.' });
+});
+
+test('password changes and resets invalidate previously issued tokens', async (t) => {
+  const { accounts, state } = createAccounts();
+  state.users.push({
+    _id: 42,
+    name: 'Member',
+    email: 'member@example.com',
+    passwordHash: 'hashed:old-password',
+    role: 'PLAYER',
+    emailVerifiedAt: currentTime,
+    tokenVersion: 0
+  });
+  const harness = await createHarness({ accounts });
+  t.after(() => harness.close());
+
+  const firstLogin = await harness.request('/auth/login', {
+    body: { email: 'member@example.com', password: 'old-password' }
+  });
+  assert.equal(firstLogin.status, 200);
+
+  const changed = await harness.request('/auth/change-password', {
+    token: firstLogin.data.token,
+    body: { currentPassword: 'old-password', password: 'changed-password', confirmPassword: 'changed-password' }
+  });
+  assert.equal(changed.status, 200);
+  assert.equal((await harness.request('/user/profile', { method: 'GET', token: firstLogin.data.token })).status, 401);
+
+  const secondLogin = await harness.request('/auth/login', {
+    body: { email: 'member@example.com', password: 'changed-password' }
+  });
+  assert.equal(secondLogin.status, 200);
+
+  const forgot = await harness.request('/auth/forgot-password', { body: { email: 'member@example.com' } });
+  const resetToken = harness.mail.at(-1).text.match(/reset-password\/([a-f0-9]{64})/)[1];
+  const reset = await harness.request('/auth/reset-password', {
+    body: { token: resetToken, password: 'reset-password', confirmPassword: 'reset-password' }
+  });
+  assert.equal(forgot.status, 200);
+  assert.equal(reset.status, 200);
+  assert.equal((await harness.request('/user/profile', { method: 'GET', token: secondLogin.data.token })).status, 401);
+
+  const thirdLogin = await harness.request('/auth/login', {
+    body: { email: 'member@example.com', password: 'reset-password' }
+  });
+  assert.equal(thirdLogin.status, 200);
+  assert.equal((await harness.request('/user/profile', { method: 'GET', token: thirdLogin.data.token })).status, 200);
+  assert.equal(state.users[0].tokenVersion, 2);
+});
+
+test('login rate limits return 429 without affecting a separate test window', async (t) => {
+  const { accounts, state } = createAccounts();
+  state.users.push({
+    _id: 99,
+    name: 'Member',
+    email: 'member@example.com',
+    passwordHash: 'hashed:correct-password',
+    role: 'PLAYER',
+    emailVerifiedAt: currentTime
+  });
+  const harness = await createHarness({
+    accounts,
+    rateLimitOptions: { login: { windowMs: 60_000, max: 1 } }
+  });
+  t.after(() => harness.close());
+
+  assert.equal((await harness.request('/auth/login', { body: { email: 'member@example.com', password: 'correct-password' } })).status, 200);
+  const limited = await harness.request('/auth/login', { body: { email: 'member@example.com', password: 'correct-password' } });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.data.error, 'Too many requests. Please try again later.');
+  assert.equal(state.users[0].email, 'member@example.com');
+});
+
 test('forgot and reset password retain generic response and one-time token behavior', async (t) => {
   const { accounts, state } = createAccounts();
   state.users.push({
@@ -350,11 +464,11 @@ test('forgot and reset password retain generic response and one-time token behav
   assert.equal(replay.status, 400);
 });
 
-test('password change and admin invitation routes retain authorization and response contracts', async (t) => {
+test('password change retains authorization and legacy admin invitations are disabled', async (t) => {
   const { accounts, state } = createAccounts();
   state.users.push(
-    { _id: 1, name: 'Admin', email: 'admin@example.com', passwordHash: 'hashed:old-password', role: 'ADMIN' },
-    { _id: 2, name: 'Member', email: 'member@example.com', passwordHash: 'hashed:member-password', role: 'PLAYER' }
+    { _id: 1, name: 'Admin', email: 'admin@example.com', passwordHash: 'hashed:old-password', role: 'ADMIN', emailVerifiedAt: currentTime },
+    { _id: 2, name: 'Member', email: 'member@example.com', passwordHash: 'hashed:member-password', role: 'PLAYER', emailVerifiedAt: currentTime }
   );
   const harness = await createHarness({ accounts });
   t.after(() => harness.close());
@@ -367,33 +481,31 @@ test('password change and admin invitation routes retain authorization and respo
   });
   assert.equal(changed.status, 200);
   assert.equal(state.users[0].passwordHash, 'hashed:new-password');
+  assert.equal((await harness.request('/user/profile', { method: 'GET', token: adminToken })).status, 401);
+  const refreshedAdminLogin = await harness.request('/auth/login', {
+    body: { email: 'admin@example.com', password: 'new-password' }
+  });
+  assert.equal(refreshedAdminLogin.status, 200);
 
   const deniedInvite = await harness.request('/admin/invite', {
     token: memberToken,
     body: { email: 'member@example.com' }
   });
-  assert.equal(deniedInvite.status, 403);
+  assert.equal(deniedInvite.status, 410);
 
   const invited = await harness.request('/admin/invite', {
-    token: adminToken,
+    token: refreshedAdminLogin.data.token,
     body: { email: ' MEMBER@example.com ' }
   });
-  assert.equal(invited.status, 200);
-  assert.equal(state.invitations[0].invitedEmail, 'member@example.com');
-  const inviteToken = harness.mail[0].text.match(/admin-invite\/([a-f0-9]{64})/)[1];
-  assert.equal(state.invitations[0].tokenHash, hashToken(inviteToken));
+  assert.equal(invited.status, 410);
+  assert.equal(state.invitations.length, 0);
 
   const accepted = await harness.request('/admin/accept-invite', {
     token: memberToken,
-    body: { token: inviteToken }
+    body: { token: 'legacy-token' }
   });
-  assert.equal(accepted.status, 200);
-  assert.equal(state.users[1].role, 'ADMIN');
-  const replay = await harness.request('/admin/accept-invite', {
-    token: memberToken,
-    body: { token: inviteToken }
-  });
-  assert.equal(replay.status, 400);
+  assert.equal(accepted.status, 410);
+  assert.equal(state.users[1].role, 'PLAYER');
 });
 
 test('expired reset links and invitations are rejected without changing account state', async (t) => {
@@ -436,7 +548,7 @@ test('expired reset links and invitations are rejected without changing account 
     token: memberToken,
     body: { token: expiredInvitation }
   });
-  assert.equal(invitation.status, 400);
+  assert.equal(invitation.status, 410);
   assert.equal(member.role, 'PLAYER');
   assert.equal(state.invitations[0].acceptedAt, null);
 });
