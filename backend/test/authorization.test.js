@@ -6,7 +6,7 @@ import {
   requireAccountRole,
   requireAnyAccountRole,
   requireOrganizer,
-  requireTournamentOwner
+  requireTournamentManagement
 } from '../src/middleware/authorization.js';
 
 function createHarness({ user, tournament } = {}) {
@@ -24,7 +24,7 @@ function createHarness({ user, tournament } = {}) {
   app.get('/role', auth, requireAccountRole(ACCOUNT_ROLES.ORGANIZER, 'Organizer access required.'), (req, res) => res.json({ ok: true }));
   app.get('/any', auth, requireAnyAccountRole([ACCOUNT_ROLES.ORGANIZER, ACCOUNT_ROLES.CHIEF_ARBITER]), (req, res) => res.json({ ok: true }));
   app.get('/organizer', auth, requireOrganizer(), (req, res) => res.json({ ok: true }));
-  app.get('/owned/:id', auth, requireTournamentOwner({ tournaments }), (req, res) => res.json({ tournament: req.tournament, tournamentId: req.tournamentId }));
+  app.get('/managed/:id', auth, requireOrganizer(), requireTournamentManagement({ tournaments }), (req, res) => res.json({ tournament: req.tournament, tournamentId: req.tournamentId }));
   app.use((error, req, res, next) => res.status(500).json({ error: 'Something went wrong.' }));
 
   return new Promise((resolve, reject) => {
@@ -78,37 +78,37 @@ test('any-role middleware accepts only one of its canonical roles', async (t) =>
   assert.equal((await admin.request('/any')).status, 403);
 });
 
-test('tournament ownership policy accepts the owner and exposes the authorized tournament', async (t) => {
+test('global Organizer management policy accepts any Organizer and exposes the tournament', async (t) => {
   const harness = await createHarness({
     user: { id: 17, role: ACCOUNT_ROLES.ORGANIZER },
     tournament: { id: 4, createdBy: 17 }
   });
   t.after(() => harness.close());
-  const response = await harness.request('/owned/4');
+  const response = await harness.request('/managed/4');
   assert.equal(response.status, 200);
   assert.deepEqual(response.data, { tournament: { id: 4, createdBy: 17 }, tournamentId: 4 });
 });
 
-test('tournament ownership policy rejects another Organizer and non-Organizers', async (t) => {
+test('global Organizer management policy rejects non-Organizers', async (t) => {
   const differentOrganizer = await createHarness({
     user: { id: 18, role: ACCOUNT_ROLES.ORGANIZER },
     tournament: { id: 4, createdBy: 17 }
   });
   t.after(() => differentOrganizer.close());
-  assert.equal((await differentOrganizer.request('/owned/4')).status, 403);
+  assert.equal((await differentOrganizer.request('/managed/4')).status, 200);
 
   const player = await createHarness({
     user: { id: 17, role: ACCOUNT_ROLES.PLAYER },
     tournament: { id: 4, createdBy: 17 }
   });
   t.after(() => player.close());
-  assert.equal((await player.request('/owned/4')).status, 403);
+  assert.equal((await player.request('/managed/4')).status, 403);
 });
 
-test('tournament ownership policy rejects missing and invalid IDs', async (t) => {
+test('global Organizer management policy rejects missing and invalid IDs', async (t) => {
   const harness = await createHarness({ user: { id: 17, role: ACCOUNT_ROLES.ORGANIZER } });
   t.after(() => harness.close());
-  assert.equal((await harness.request('/owned/404')).status, 404);
-  assert.equal((await harness.request('/owned/unsafe')).status, 404);
-  assert.equal((await harness.request('/owned/9007199254740992')).status, 404);
+  assert.equal((await harness.request('/managed/404')).status, 404);
+  assert.equal((await harness.request('/managed/unsafe')).status, 404);
+  assert.equal((await harness.request('/managed/9007199254740992')).status, 404);
 });

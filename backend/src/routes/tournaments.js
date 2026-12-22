@@ -1,5 +1,6 @@
 import express from 'express';
-import { parseTournamentId, requireOrganizer } from '../middleware/authorization.js';
+import { parseTournamentId, requireOrganizer, requireTournamentManagement } from '../middleware/authorization.js';
+import { validateAttachments, validateTournamentInput } from '../tournamentValidation.js';
 
 export function createTournamentRouter({ tournaments, auth, now = () => new Date() }) {
   const router = express.Router();
@@ -20,6 +21,16 @@ export function createTournamentRouter({ tournaments, auth, now = () => new Date
     res.json({ tournament });
   }));
 
+  router.get('/organizer/tournaments', auth, requireOrganizer(), asyncRoute(async (req, res) => {
+    res.json({ tournaments: await tournaments.listAllTournaments() });
+  }));
+
+  router.get('/organizer/tournaments/:id', auth, requireOrganizer(), requireTournamentManagement({ tournaments }), asyncRoute(async (req, res) => {
+    const tournament = await tournaments.getTournament(req.tournamentId, { publicOnly: false });
+    if (!tournament) return res.status(404).json({ error: 'Tournament not found.' });
+    res.json({ tournament });
+  }));
+
   router.get('/tournament-assets/:id', asyncRoute(async (req, res) => {
     const id = parseTournamentId(req.params.id);
     const asset = id === null ? null : await tournaments.getAsset(id);
@@ -28,85 +39,45 @@ export function createTournamentRouter({ tournaments, auth, now = () => new Date
   }));
 
   router.post('/tournaments', auth, requireOrganizer(), asyncRoute(async (req, res) => {
-    const text = (key) => typeof req.body[key] === 'string' ? req.body[key].trim() : '';
-    const name = text('name');
-    const venue = text('venue');
-    const associations = text('associations');
-    const description = text('description');
-    const prizePool = text('prizePool');
-    const submittedStartsAt = new Date(text('startsAt'));
-    if (
-      !name ||
-      name.length > 200 ||
-      !venue ||
-      venue.length > 300 ||
-      !associations ||
-      associations.length > 500 ||
-      description.length > 5000 ||
-      prizePool.length > 100 ||
-      !Number.isFinite(submittedStartsAt.getTime()) ||
-      submittedStartsAt.getUTCFullYear() < 1900 ||
-      submittedStartsAt.getUTCFullYear() > 2100
-    ) {
-      return res.status(400).json({ error: 'Enter a tournament name, venue, valid date and time, and organizing associations within the field limits.' });
-    }
-
-    const attachments = req.body.attachments ?? [];
-    if (
-      !Array.isArray(attachments) ||
-      attachments.length > 4 ||
-      attachments.filter((file) => file?.kind === 'BROCHURE').length > 1 ||
-      attachments.filter((file) => file?.kind === 'IMAGE').length > 3
-    ) {
-      return res.status(400).json({ error: 'Attach one brochure and up to three images.' });
-    }
-
-    let total = 0;
-    const files = [];
-    for (const file of attachments) {
-      if (
-        !file ||
-        !['BROCHURE', 'IMAGE'].includes(file.kind) ||
-        typeof file.name !== 'string' ||
-        !file.name.trim() ||
-        file.name.length > 200 ||
-        typeof file.data !== 'string' ||
-        !/^[A-Za-z0-9+/]+={0,2}$/.test(file.data)
-      ) {
-        return res.status(400).json({ error: 'Invalid attachment.' });
-      }
-      const content = Buffer.from(file.data, 'base64');
-      const pdf = content.subarray(0, 5).toString() === '%PDF-';
-      const png = content.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-      const jpeg = content[0] === 255 && content[1] === 216 && content[2] === 255;
-      const validType = file.mimeType === 'application/pdf' && pdf ||
-        file.mimeType === 'image/png' && png ||
-        file.mimeType === 'image/jpeg' && jpeg;
-      total += content.length;
-      if (
-        !validType ||
-        (file.kind === 'IMAGE' && pdf) ||
-        !content.length ||
-        content.length > (file.kind === 'BROCHURE' ? 1500000 : 750000) ||
-        total > 3000000
-      ) {
-        return res.status(400).json({ error: 'Use PDF, PNG or JPEG brochures (max 1.5 MB), PNG/JPEG images (max 750 KB each), and max 3 MB total.' });
-      }
-      files.push({ name: file.name, kind: file.kind, mimeType: file.mimeType, content });
-    }
-
-    const startsAt = new Date(`${submittedStartsAt.toISOString().slice(0, 19)}Z`);
+    const validation = validateTournamentInput(req.body);
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const attachments = validateAttachments(req.body.attachments ?? []);
+    if (attachments.error) return res.status(400).json({ error: attachments.error });
     const id = await tournaments.createTournament({
-      name,
-      venue,
-      startsAt,
-      prizePool,
-      associations,
-      description,
+      ...validation.values,
       createdBy: req.user.id,
-      assets: files
+      assets: attachments.files
     });
     res.status(201).json({ id, message: 'Tournament added.' });
+  }));
+
+  router.patch('/organizer/tournaments/:id', auth, requireOrganizer(), requireTournamentManagement({ tournaments }), asyncRoute(async (req, res) => {
+    const protectedFields = ['_id', 'id', 'createdBy', 'createdAt', 'published', 'roundsLocked', 'assets'];
+    if (protectedFields.some((field) => Object.prototype.hasOwnProperty.call(req.body, field))) {
+      return res.status(400).json({ error: 'Protected tournament fields cannot be changed here.' });
+    }
+    const validation = validateTournamentInput(req.body, { partial: true });
+    if (validation.error) return res.status(400).json({ error: validation.error });
+    const currentTournament = validation.values.totalRounds !== undefined ? await tournaments.getTournament(req.tournamentId, { publicOnly: false }) : null;
+    if (validation.values.totalRounds !== undefined && currentTournament?.roundsLocked === true) {
+      return res.status(409).json({ error: 'Round count is locked after Round 1 opens.' });
+    }
+    if (!Object.keys(validation.values).length) return res.status(400).json({ error: 'No editable tournament fields were supplied.' });
+    const updated = await tournaments.updateTournament(req.tournamentId, validation.values);
+    if (!updated) return res.status(404).json({ error: 'Tournament not found.' });
+    res.json({ message: 'Tournament updated.' });
+  }));
+
+  router.post('/organizer/tournaments/:id/publish', auth, requireOrganizer(), requireTournamentManagement({ tournaments }), asyncRoute(async (req, res) => {
+    await tournaments.publishTournament(req.tournamentId);
+    res.json({ message: 'Tournament published.' });
+  }));
+
+  router.put('/organizer/tournaments/:id/assets', auth, requireOrganizer(), requireTournamentManagement({ tournaments }), asyncRoute(async (req, res) => {
+    const attachments = validateAttachments(req.body.attachments ?? []);
+    if (attachments.error) return res.status(400).json({ error: attachments.error });
+    await tournaments.replaceTournamentAssets(req.tournamentId, attachments.files);
+    res.json({ message: 'Tournament assets updated.' });
   }));
 
   return router;

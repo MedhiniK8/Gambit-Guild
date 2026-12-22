@@ -11,6 +11,11 @@ const request = async (path, options = {}) => {
   if (!response.ok) { const error = new Error(body.error || 'Request failed.'); error.fields = body.fields; throw error; }
   return body;
 };
-export const api = { get: (path) => request(path), post: (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) }) };
+export const api = {
+  get: (path) => request(path),
+  post: (path, body) => request(path, { method: 'POST', body: JSON.stringify(body) }),
+  patch: (path, body) => request(path, { method: 'PATCH', body: JSON.stringify(body) }),
+  put: (path, body) => request(path, { method: 'PUT', body: JSON.stringify(body) })
+};
 
 export const assetUrl = (url) => `${apiBaseUrl}${url}`;
