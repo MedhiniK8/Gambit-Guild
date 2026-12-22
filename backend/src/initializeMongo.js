@@ -7,7 +7,9 @@ const collectionNames = [
   'password_reset_tokens',
   'admin_invitations',
   'tournaments',
-  'tournament_assets'
+  'tournament_assets',
+  'registrations',
+  'registration_documents'
 ];
 
 const indexes = [
@@ -20,7 +22,11 @@ const indexes = [
   { collection: 'admin_invitations', key: { invitedBy: 1 }, options: { name: 'idx_invitation_inviter' } },
   { collection: 'tournaments', key: { startsAt: 1 }, options: { name: 'idx_tournament_start' } },
   { collection: 'tournaments', key: { createdBy: 1 }, options: { name: 'idx_tournament_creator' } },
-  { collection: 'tournament_assets', key: { tournamentId: 1, _id: 1 }, options: { name: 'idx_assets_tournament_order' } }
+  { collection: 'tournament_assets', key: { tournamentId: 1, _id: 1 }, options: { name: 'idx_assets_tournament_order' } },
+  { collection: 'registrations', key: { tournamentId: 1, playerId: 1 }, options: { unique: true, name: 'uq_registration_active_player', partialFilterExpression: { status: { $in: ['PENDING', 'APPROVED'] } } } },
+  { collection: 'registrations', key: { tournamentId: 1, status: 1 }, options: { name: 'idx_registration_tournament_status' } },
+  { collection: 'registrations', key: { playerId: 1, createdAt: -1 }, options: { name: 'idx_registration_player_created' } },
+  { collection: 'registration_documents', key: { registrationId: 1, _id: 1 }, options: { name: 'idx_registration_documents' } }
 ];
 
 function isNamespaceExistsError(error) {
@@ -37,6 +43,14 @@ async function migrateLegacyRoles(database) {
     { role: LEGACY_ROLES.CHIEF_ARBITOR },
     migration
   );
+}
+
+async function migrateRegistrationIndexes(database) {
+  const collection = database.collection('registrations');
+  if (typeof collection.listIndexes !== 'function') return;
+  const existing = await collection.listIndexes().toArray();
+  const legacy = existing.find((index) => index.name === 'uq_registration_tournament_player');
+  if (legacy && typeof collection.dropIndex === 'function') await collection.dropIndex(legacy.name);
 }
 
 export function createMongoInitializer({
@@ -72,6 +86,8 @@ export function createMongoInitializer({
         }
       }
     }
+
+    await migrateRegistrationIndexes(database);
 
     for (const { collection, key, options } of indexes) {
       try {

@@ -6,7 +6,9 @@ const sequenceNames = new Set([
   'password_reset_tokens',
   'admin_invitations',
   'tournaments',
-  'tournament_assets'
+  'tournament_assets',
+  'registrations',
+  'registration_documents'
 ]);
 
 function getCounterDocument(result) {

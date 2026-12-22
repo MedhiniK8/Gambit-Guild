@@ -8,7 +8,7 @@ import Toast from './components/Toast';
 import ProtectedRoute from './components/ProtectedRoute';
 import { useAuth } from './context/AuthContext';
 import { api } from './services/api';
-import { SiteLayout, Tournaments, TournamentDetails, TournamentRegistration, OrganizerAdmin, OrganizerTournamentEdit, About } from './pages/Tournaments';
+import { SiteLayout, Tournaments, TournamentDetails, TournamentRegistration, OrganizerAdmin, OrganizerTournamentEdit, OrganizerTournamentManagement, MyRegistrations, MyRegistrationDetails, RegistrationResubmit, OrganizerRegistrations, About } from './pages/Tournaments';
 import { PUBLIC_REGISTRATION_ROLES } from './constants/roles';
 
 const roles = PUBLIC_REGISTRATION_ROLES;
@@ -42,6 +42,11 @@ export default function App() { return <Routes>
       <Route path="/tournaments/:id/register" element={<TournamentRegistration />} />
       <Route path="/admin" element={<OrganizerAdmin />} />
       <Route path="/admin/tournaments/:id/edit" element={<OrganizerTournamentEdit />} />
+      <Route path="/admin/tournaments/:id/manage" element={<OrganizerTournamentManagement />} />
+      <Route path="/my-registrations" element={<MyRegistrations />} />
+      <Route path="/my-registrations/:id" element={<MyRegistrationDetails />} />
+      <Route path="/my-registrations/:id/resubmit" element={<RegistrationResubmit />} />
+      <Route path="/admin/registrations" element={<OrganizerRegistrations />} />
     </Route>
   </Route>
   <Route path="/dashboard" element={<Navigate to="/" replace />} />

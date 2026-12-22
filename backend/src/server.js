@@ -9,6 +9,8 @@ import { createAccountsRepository } from './repositories/accounts.js';
 import { createTournamentsRepository } from './repositories/tournaments.js';
 import { createAccountRouter, createAuthMiddleware } from './routes/accounts.js';
 import { createTournamentRouter } from './routes/tournaments.js';
+import { createRegistrationsRepository } from './repositories/registrations.js';
+import { createRegistrationRouter } from './routes/registrations.js';
 import { getStartupErrorMessage, hashOrganizerPassword, validateJwtSecret } from './startupConfig.js';
 import { createShutdownHandler } from './shutdown.js';
 
@@ -33,6 +35,7 @@ async function sendMail({ to, subject, text, html }) {
 
 const accounts = createAccountsRepository();
 const tournaments = createTournamentsRepository();
+const registrations = createRegistrationsRepository();
 const auth = createAuthMiddleware({ accounts, jwtSecret: env.JWT_SECRET });
 app.use('/api', createAccountRouter({
   accounts,
@@ -41,6 +44,7 @@ app.use('/api', createAccountRouter({
   sendMail
 }));
 app.use('/api', createTournamentRouter({ tournaments, auth }));
+app.use('/api', createRegistrationRouter({ registrations, tournaments, auth }));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 app.use((error, req, res, next) => {

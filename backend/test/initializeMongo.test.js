@@ -12,7 +12,11 @@ const expectedIndexes = [
   ['admin_invitations', { invitedBy: 1 }, { name: 'idx_invitation_inviter' }],
   ['tournaments', { startsAt: 1 }, { name: 'idx_tournament_start' }],
   ['tournaments', { createdBy: 1 }, { name: 'idx_tournament_creator' }],
-  ['tournament_assets', { tournamentId: 1, _id: 1 }, { name: 'idx_assets_tournament_order' }]
+  ['tournament_assets', { tournamentId: 1, _id: 1 }, { name: 'idx_assets_tournament_order' }],
+  ['registrations', { tournamentId: 1, playerId: 1 }, { unique: true, name: 'uq_registration_active_player', partialFilterExpression: { status: { $in: ['PENDING', 'APPROVED'] } } }],
+  ['registrations', { tournamentId: 1, status: 1 }, { name: 'idx_registration_tournament_status' }],
+  ['registrations', { playerId: 1, createdAt: -1 }, { name: 'idx_registration_player_created' }],
+  ['registration_documents', { registrationId: 1, _id: 1 }, { name: 'idx_registration_documents' }]
 ];
 
 function createDatabase({ failIndex } = {}) {
@@ -54,7 +58,7 @@ function createDatabase({ failIndex } = {}) {
   return { database, collectionCreations, indexCreations, roleMigrations, destructiveCalls };
 }
 
-test('creates all six collections and the expected indexes through the manager', async () => {
+test('creates all application collections and the expected indexes through the manager', async () => {
   const { database, collectionCreations, indexCreations, roleMigrations } = createDatabase();
   const calls = [];
   const initializeMongo = createMongoInitializer({
@@ -74,7 +78,9 @@ test('creates all six collections and the expected indexes through the manager',
     'password_reset_tokens',
     'admin_invitations',
     'tournaments',
-    'tournament_assets'
+    'tournament_assets',
+    'registrations',
+    'registration_documents'
   ]);
   assert.deepEqual(indexCreations, expectedIndexes);
   assert.deepEqual(roleMigrations, [
@@ -108,7 +114,9 @@ test('treats MongoDB error code 48 as an existing collection', async () => {
     'password_reset_tokens',
     'admin_invitations',
     'tournaments',
-    'tournament_assets'
+    'tournament_assets',
+    'registrations',
+    'registration_documents'
   ]);
   assert.deepEqual(indexCreations, expectedIndexes);
 });
@@ -155,8 +163,8 @@ test('repeated initialization tolerates existing collections and reapplies index
   await initializeMongo();
   await initializeMongo();
 
-  assert.equal(collectionCreations.length, 12);
-  assert.deepEqual(collectionCreations.slice(6), collectionCreations.slice(0, 6));
+  assert.equal(collectionCreations.length, 16);
+  assert.deepEqual(collectionCreations.slice(8), collectionCreations.slice(0, 8));
   assert.equal(indexCreations.length, expectedIndexes.length * 2);
   assert.deepEqual(indexCreations.slice(expectedIndexes.length), expectedIndexes);
 });

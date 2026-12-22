@@ -53,6 +53,8 @@ test('allocates sequential IDs independently for each application collection', a
   assert.equal(await generateId('password_reset_tokens'), 1);
   assert.equal(await generateId('admin_invitations'), 1);
   assert.equal(await generateId('tournament_assets'), 1);
+  assert.equal(await generateId('registrations'), 1);
+  assert.equal(await generateId('registration_documents'), 1);
 
   const operations = calls.filter((call) => call.type === 'findOneAndUpdate');
   assert.deepEqual(operations.map((call) => call.filter._id), [
@@ -62,7 +64,9 @@ test('allocates sequential IDs independently for each application collection', a
     'pending_registrations',
     'password_reset_tokens',
     'admin_invitations',
-    'tournament_assets'
+    'tournament_assets',
+    'registrations',
+    'registration_documents'
   ]);
   assert.ok(calls.filter((call) => call.type === 'collection').every((call) => call.name === 'id_counters'));
   assert.ok(operations.every((call) => (
