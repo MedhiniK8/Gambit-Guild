@@ -159,6 +159,7 @@ test('verifies a pending registration inside one transaction', async () => {
   assert.equal(calls.endedSessions, 1);
   assert.equal(state.users[0]._id, 100);
   assert.equal(state.users[0].email, pending.email);
+  assert.equal(state.users[0].tokenVersion, 0);
   assert.ok(state.users[0].emailVerifiedAt instanceof Date);
   assert.equal(state.pending_registrations.length, 0);
   const writes = calls.operations.filter((operation) => ['insertOne', 'deleteOne'].includes(operation.method));
@@ -230,6 +231,7 @@ test('issues and consumes password reset tokens once within transactions', async
   assert.equal(await repository.consumePasswordReset('new-token-hash', 'new-password-hash'), true);
   assert.equal(await repository.consumePasswordReset('new-token-hash', 'replay-hash'), false);
   assert.equal(state.users[0].passwordHash, 'new-password-hash');
+  assert.equal(state.users[0].tokenVersion, 1);
   assert.ok(state.password_reset_tokens[1].usedAt instanceof Date);
 });
 
@@ -251,6 +253,16 @@ test('rejects expired password reset tokens without changing the user', async ()
   assert.equal(user.passwordHash, 'old-hash');
   assert.equal(token.usedAt, null);
   assert.equal(state.password_reset_tokens.length, 1);
+});
+
+test('increments token version when changing a password', async () => {
+  const { repository, state } = createFakeMongo({
+    seed: { users: [{ _id: 30, passwordHash: 'old-hash', tokenVersion: 4 }] }
+  });
+
+  assert.equal(await repository.updateUserPassword(30, 'new-hash'), true);
+  assert.equal(state.users[0].passwordHash, 'new-hash');
+  assert.equal(state.users[0].tokenVersion, 5);
 });
 
 test('creates invitations transactionally and accepts each invitation once', async () => {
@@ -341,6 +353,29 @@ test('does not rewrite an already initialized organizer on startup', async () =>
   });
 
   assert.equal(state.users[0].updatedAt.toISOString(), '2026-01-01T00:00:00.000Z');
+  assert.equal(calls.operations.filter((operation) => operation.method === 'updateOne').length, 0);
+});
+
+test('does not promote a non-organizer account during organizer initialization', async () => {
+  const { repository, state, calls } = createFakeMongo({
+    seed: {
+      users: [{
+        _id: 43,
+        email: 'organizer@example.com',
+        role: 'PLAYER',
+        emailVerifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z')
+      }]
+    }
+  });
+
+  await repository.ensureOrganizer({
+    email: 'organizer@example.com',
+    name: 'Organizer',
+    createPasswordHash: async () => 'must-not-be-called'
+  });
+
+  assert.equal(state.users[0].role, 'PLAYER');
   assert.equal(calls.operations.filter((operation) => operation.method === 'updateOne').length, 0);
 });
 

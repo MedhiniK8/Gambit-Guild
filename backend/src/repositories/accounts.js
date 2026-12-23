@@ -1,5 +1,6 @@
 import { getMongoClient, getMongoDatabase } from '../mongoClient.js';
 import { generateId } from '../idGenerator.js';
+import { ACCOUNT_ROLES, LEGACY_ROLES } from '../auth/roles.js';
 
 function duplicateEmailError(error) {
   if (error?.code !== 11000 || error.keyPattern?.email !== 1) return error;
@@ -36,8 +37,12 @@ export function createAccountsRepository({
     findUserById(id) {
       return users().findOne(
         { _id: id },
-        { projection: { _id: 1, name: 1, email: 1, role: 1, emailVerifiedAt: 1 } }
+        { projection: { _id: 1, name: 1, email: 1, role: 1, emailVerifiedAt: 1, tokenVersion: 1 } }
       );
+    },
+
+    listOrganizerIds() {
+      return users().find({ role: ACCOUNT_ROLES.ORGANIZER }, { projection: { _id: 1 } }).toArray().then((docs) => docs.map((d) => d._id));
     },
 
     async upsertPendingRegistration(registration) {
@@ -105,6 +110,7 @@ export function createAccountsRepository({
             email: currentPending.email,
             passwordHash: currentPending.passwordHash,
             role: currentPending.role,
+            tokenVersion: 0,
             emailVerifiedAt: timestamp,
             createdAt: timestamp,
             updatedAt: timestamp
@@ -137,9 +143,114 @@ export function createAccountsRepository({
     async updateUserPassword(id, passwordHash) {
       const result = await users().updateOne(
         { _id: id },
-        { $set: { passwordHash, updatedAt: now() } }
+        { $set: { passwordHash, updatedAt: now() }, $inc: { tokenVersion: 1 } }
       );
       return result.matchedCount === 1;
+    },
+
+    async findUserForEmailChange(id) {
+      return users().findOne(
+        { _id: id },
+        {
+          projection: {
+            _id: 1,
+            name: 1,
+            email: 1,
+            role: 1,
+            emailVerifiedAt: 1,
+            tokenVersion: 1,
+            pendingEmail: 1,
+            pendingEmailCodeHash: 1,
+            pendingEmailExpiresAt: 1,
+            pendingEmailAttempts: 1,
+            lastEmailChangeSentAt: 1
+          }
+        }
+      );
+    },
+
+    async requestEmailChange(id, { newEmail, codeHash, expiresAt, sentAt }) {
+      const result = await users().updateOne(
+        { _id: id },
+        {
+          $set: {
+            pendingEmail: newEmail,
+            pendingEmailCodeHash: codeHash,
+            pendingEmailExpiresAt: expiresAt,
+            pendingEmailAttempts: 0,
+            lastEmailChangeSentAt: sentAt,
+            updatedAt: sentAt
+          }
+        }
+      );
+      return result.matchedCount === 1;
+    },
+
+    async incrementEmailChangeAttempts(id) {
+      await users().updateOne({ _id: id }, { $inc: { pendingEmailAttempts: 1 } });
+    },
+
+    async confirmEmailChange(id, codeHash, onConfirmInSession = null) {
+      const timestamp = now();
+      try {
+        return await withTransaction(async (session) => {
+          const user = await users().findOne(
+            {
+              _id: id,
+              pendingEmail: { $type: 'string' },
+              pendingEmailCodeHash: codeHash,
+              pendingEmailExpiresAt: { $gte: timestamp },
+              pendingEmailAttempts: { $lt: 5 }
+            },
+            { session }
+          );
+          if (!user) return { invalid: true };
+          const collision = await users().findOne(
+            { email: user.pendingEmail, _id: { $ne: id } },
+            { session, projection: { _id: 1 } }
+          );
+          if (collision) return { duplicate: true };
+          const nextVersion = (Number.isSafeInteger(user.tokenVersion) && user.tokenVersion >= 0 ? user.tokenVersion : 0) + 1;
+          const updated = await users().updateOne(
+            { _id: id, pendingEmailCodeHash: codeHash },
+            {
+              $set: {
+                email: user.pendingEmail,
+                emailVerifiedAt: timestamp,
+                tokenVersion: nextVersion,
+                updatedAt: timestamp
+              },
+              $unset: {
+                pendingEmail: '',
+                pendingEmailCodeHash: '',
+                pendingEmailExpiresAt: '',
+                pendingEmailAttempts: '',
+                lastEmailChangeSentAt: ''
+              }
+            },
+            { session }
+          );
+          if (updated.matchedCount !== 1) return { invalid: true };
+          const affectedLinks = typeof onConfirmInSession === 'function'
+            ? await onConfirmInSession(user, session)
+            : [];
+          return {
+            ok: true,
+            affectedLinks: affectedLinks || [],
+            user: {
+              _id: user._id,
+              id: user._id,
+              name: user.name,
+              email: user.pendingEmail,
+              role: user.role,
+              email_verified_at: timestamp,
+              tokenVersion: nextVersion
+            }
+          };
+        });
+      } catch (error) {
+        throw duplicateEmailError(error);
+      }
     },
 
     async issuePasswordReset(email, tokenHash, expiresAt) {
@@ -200,7 +311,7 @@ export function createAccountsRepository({
 
         const updated = await users().updateOne(
           { _id: token.userId },
-          { $set: { passwordHash, updatedAt: timestamp } },
+          { $set: { passwordHash, updatedAt: timestamp }, $inc: { tokenVersion: 1 } },
           { session }
         );
         if (updated.matchedCount !== 1) {
@@ -248,7 +359,7 @@ export function createAccountsRepository({
 
         const promoted = await users().updateOne(
           { _id: userId },
-          { $set: { role: 'ADMIN', updatedAt: timestamp } },
+          { $set: { role: LEGACY_ROLES.ADMIN, updatedAt: timestamp } },
           { session }
         );
         if (promoted.matchedCount !== 1) return false;
@@ -269,26 +380,15 @@ export function createAccountsRepository({
       const timestamp = now();
       const collection = users();
       const existing = await collection.findOne({ email });
-      if (existing) {
-        const fieldsToSet = {};
-        if (existing.role !== 'ORGANIZER') fieldsToSet.role = 'ORGANIZER';
-        if (!existing.emailVerifiedAt) fieldsToSet.emailVerifiedAt = timestamp;
-        if (Object.keys(fieldsToSet).length) {
-          fieldsToSet.updatedAt = timestamp;
-          await collection.updateOne(
-            { _id: existing._id },
-            { $set: fieldsToSet }
-          );
-        }
-        return;
-      }
+      if (existing) return;
 
       const user = {
         _id: await allocateId('users'),
         name,
         email,
         passwordHash: await createPasswordHash(),
-        role: 'ORGANIZER',
+        role: ACCOUNT_ROLES.ORGANIZER,
+        tokenVersion: 0,
         emailVerifiedAt: timestamp,
         createdAt: timestamp,
         updatedAt: timestamp
@@ -298,12 +398,6 @@ export function createAccountsRepository({
         await collection.insertOne(user);
       } catch (error) {
         if (error?.code !== 11000) throw error;
-
-        const updated = await collection.updateOne(
-          { email },
-          { $set: { role: 'ORGANIZER', emailVerifiedAt: timestamp, updatedAt: timestamp } }
-        );
-        if (updated.matchedCount !== 1) throw error;
       }
     }
   };

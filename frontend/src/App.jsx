@@ -1,47 +1,532 @@
 import { Navigate, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { ArrowRight, Check, ChevronDown, ClipboardCheck, KeyRound, Mail, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, KeyRound, Mail, ShieldCheck, UserRound } from 'lucide-react';
 import { useState } from 'react';
-import Brand from './components/Brand';
 import AuthLayout from './components/AuthLayout';
 import PasswordField from './components/PasswordField';
-import Toast from './components/Toast';
 import ProtectedRoute from './components/ProtectedRoute';
 import { useAuth } from './context/AuthContext';
 import { api } from './services/api';
-import { SiteLayout, Tournaments, TournamentDetails, TournamentRegistration, OrganizerAdmin, About } from './pages/Tournaments';
+import {
+  About,
+  MyRegistrationDetails,
+  MyRegistrations,
+  OrganizerAdmin,
+  OrganizerRegistrations,
+  OrganizerRetentionPage,
+  OrganizerTournamentEdit,
+  OrganizerTournamentManagement,
+  RegistrationResubmit,
+  SiteLayout,
+  TournamentDetails,
+  TournamentRegistration,
+  Tournaments
+} from './pages/Tournaments';
+import { PUBLIC_REGISTRATION_ROLES } from './constants/roles';
+import { OfficialTournaments, Relationships } from './pages/Phase4';
+import { NotificationsInbox, OfficialTournamentManagePage } from './pages/Phase5_6';
+import { InlineAlert, PageHeader, StatusBadge } from './components/ui';
 
-const roles = [{ value: 'PLAYER', label: 'Player' }, { value: 'PARENT', label: 'Parent' }, { value: 'CHIEF_ARBITOR', label: 'Chief Arbitor' }];
-function useForm(initial) { const [form, setForm] = useState(initial); const update = (e) => setForm((current) => ({ ...current, [e.target.name]: e.target.value })); return [form, update, setForm]; }
-function Submit({ children, busy }) { return <button className="button button-primary" disabled={busy}>{busy ? 'Working...' : children}<ArrowRight size={17} /></button>; }
+const roles = PUBLIC_REGISTRATION_ROLES;
 
-function Home() { const { user } = useAuth(); return <div className="home"><section className="hero"><div className="hero-copy"><span className="eyebrow">A home for thoughtful players</span><h1>Make every move<br /><em>matter.</em></h1><p>Gambit Guild is a focused space for people who love the beautiful tension of a chessboard. Discover tournaments, meet your chess community, and make your next move.</p><div className="hero-actions"><NavLink className="button button-primary" to="/tournaments">Explore tournaments <ArrowRight size={17} /></NavLink>{!user && <NavLink className="text-link" to="/register">Join the guild <ArrowRight size={15} /></NavLink>}</div></div><div className="hero-visual" aria-label="A stylized chess board"><div className="sun-disc" /><div className="hero-board">{Array.from({ length: 64 }, (_, i) => <span key={i} className={(Math.floor(i / 8) + i) % 2 ? 'dark-square' : ''}>{[0, 7].includes(i) ? '♜' : i === 1 ? '♞' : i === 9 ? '♟' : i === 54 ? '♙' : i === 62 ? '♘' : [56, 63].includes(i) ? '♖' : i === 60 ? '♔' : ''}</span>)}</div><div className="visual-caption"><span>01</span><p>Practice the pause<br /><strong>before the move.</strong></p></div></div></section><footer className="home-footer"><span>EST. 2026 / KARNATAKA</span><span>Quiet focus. Clear intent.</span><span>♞</span></footer></div>; }
+function useForm(initial) {
+  const [form, setForm] = useState(initial);
+  const update = (e) => setForm((current) => ({ ...current, [e.target.name]: e.target.value }));
+  return [form, update, setForm];
+}
 
-function Login() { const [form, update] = useForm({ email: '', password: '' }); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const { login } = useAuth(); const navigate = useNavigate(); const submit = async (e) => { e.preventDefault(); setBusy(true); setError(''); try { await login(form.email, form.password); const redirect = new URLSearchParams(window.location.search).get('redirect'); navigate(redirect?.startsWith('/') && !redirect.startsWith('//') ? redirect : '/'); } catch (err) { setError(err.message); } finally { setBusy(false); } }; return <AuthLayout eyebrow="Welcome back" title={<>The board is<br /><em>waiting.</em></>} description="Sign in to return to your account and keep your focus where it belongs."><div className="form-intro"><span className="eyebrow">Member access</span><h2>Log in</h2><p>Enter your details to continue.</p></div><Toast message={error} /><form className="form-stack" onSubmit={submit}><label className="field"><span>Email address</span><input name="email" type="email" value={form.email} onChange={update} placeholder="you@example.com" autoComplete="email" required /></label><PasswordField label="Password" name="password" value={form.password} onChange={update} autoComplete="current-password" /><div className="form-meta"><NavLink to="/forgot-password">Forgot password?</NavLink><span>New here? <NavLink to="/register">Create an account</NavLink></span></div><Submit busy={busy}>Log in</Submit></form></AuthLayout>; }
+function Submit({ children, busy }) {
+  return (
+    <button className="btn btn-primary btn-lg" disabled={busy}>
+      {busy ? 'Working…' : children} <ArrowRight size={16} />
+    </button>
+  );
+}
 
-function Register() { const [form, update] = useForm({ name: '', email: '', password: '', confirmPassword: '', role: 'PLAYER' }); const [error, setError] = useState(''); const [fields, setFields] = useState({}); const [busy, setBusy] = useState(false); const navigate = useNavigate(); const submit = async (e) => { e.preventDefault(); setBusy(true); setError(''); try { await api.post('/auth/register', form); navigate(`/verify-email?email=${encodeURIComponent(form.email)}`); } catch (err) { setError(err.message); setFields(err.fields || {}); } finally { setBusy(false); } }; return <AuthLayout eyebrow="Start with intention" title={<>Your next chapter<br /><em>begins here.</em></>} description="Create a secure account for the guild. We will verify your email before you take your seat at the board."><div className="form-intro"><span className="eyebrow">New member</span><h2>Create account</h2><p>All fields are required.</p></div><Toast message={error} /><form className="form-stack" onSubmit={submit}><label className="field"><span>Name</span><input name="name" value={form.name} onChange={update} placeholder="Your full name" required />{fields.name && <small className="field-error">{fields.name}</small>}</label><label className="field"><span>Email address</span><input name="email" type="email" value={form.email} onChange={update} placeholder="you@example.com" required />{fields.email && <small className="field-error">{fields.email}</small>}</label><div className="field-row"><PasswordField label="Password" name="password" value={form.password} onChange={update} autoComplete="new-password" error={fields.password} /><PasswordField label="Confirm password" name="confirmPassword" value={form.confirmPassword} onChange={update} autoComplete="new-password" error={fields.confirmPassword} /></div><label className="field"><span>Account type</span><span className="select-wrap"><select name="role" value={form.role} onChange={update}>{roles.map((role) => <option key={role.value} value={role.value}>{role.label}</option>)}</select><ChevronDown size={17} /></span></label><p className="legal-note">Organizer accounts are provided by Gambit Guild and cannot be created here.</p><Submit busy={busy}>Create account</Submit></form></AuthLayout>; }
+function Home() {
+  const { user } = useAuth();
+  return (
+    <div>
+      <section className="home-hero">
+        <div>
+          <span className="eyebrow">Chess Tournament Administration</span>
+          <h1>Make every move<br /><em>matter.</em></h1>
+          <p>
+            Gambit Guild brings tournament discovery, verified registrations, Parent–Child monitoring,
+            round-wise individual scoring, and official standings together in one focused platform.
+          </p>
+          <div className="list-card-actions">
+            <NavLink className="btn btn-primary btn-lg" to="/tournaments">
+              Explore Tournaments <ArrowRight size={16} />
+            </NavLink>
+            {!user && (
+              <NavLink className="btn btn-secondary btn-lg" to="/register">
+                Create Account
+              </NavLink>
+            )}
+          </div>
+        </div>
+        <div className="hero-board" aria-label="A stylized chess board">
+          {Array.from({ length: 64 }, (_, i) => (
+            <span key={i} className={(Math.floor(i / 8) + i) % 2 ? 'dark-square' : ''}>
+              {[0, 7].includes(i) ? '♜' : i === 1 ? '♞' : i === 9 ? '♟' : i === 54 ? '♙' : i === 62 ? '♘' : [56, 63].includes(i) ? '♖' : i === 60 ? '♔' : ''}
+            </span>
+          ))}
+        </div>
+      </section>
+      <footer className="home-footer">
+        <span>EST. 2026 / KARNATAKA</span>
+        <span>Quiet focus. Clear intent.</span>
+      </footer>
+    </div>
+  );
+}
 
-function VerifyEmail() { const email = new URLSearchParams(location.search).get('email') || ''; const [code, setCode] = useState(''); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const submit = async (e) => { e.preventDefault(); setBusy(true); setError(''); try { const result = await api.post('/auth/verify-email', { email, code }); setMessage(result.message); } catch (err) { setError(err.message); } finally { setBusy(false); } }; const resend = async () => { try { const result = await api.post('/auth/resend-verification', { email }); setMessage(result.message); setError(''); } catch (err) { setError(err.message); } }; return <AuthLayout eyebrow="One small step" title={<>Confirm your<br /><em>inbox.</em></>} description="A private six-digit code is the final step before your account becomes active."><div className="form-intro"><div className="step-icon"><Mail size={20} /></div><h2>Verify your email</h2><p>We sent a six-digit code to <strong>{email}</strong>.</p></div><Toast message={error} /><Toast message={message} tone="success" />{message && message.includes('created') ? <div className="success-state"><Check size={24} /><h3>Account ready.</h3><p>Your email has been verified successfully.</p><NavLink className="button button-primary" to="/login">Continue to login <ArrowRight size={17} /></NavLink></div> : <form className="form-stack" onSubmit={submit}><label className="field"><span>Verification code</span><input className="code-input" inputMode="numeric" maxLength="6" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="000000" required /></label><Submit busy={busy}>Verify email</Submit><button type="button" className="button button-quiet" onClick={resend}>Didn’t receive it? Resend code</button></form>}</AuthLayout>; }
+function Login() {
+  const [form, update] = useForm({ email: '', password: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { login } = useAuth();
+  const navigate = useNavigate();
 
-function ForgotPassword() { const [email, setEmail] = useState(''); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const submit = async (e) => { e.preventDefault(); try { const result = await api.post('/auth/forgot-password', { email }); setMessage(result.message); } catch (err) { setError(err.message); } }; return <AuthLayout eyebrow="Regain your footing" title={<>A fresh start<br /><em>is close.</em></>} description="Enter your account email and we will send a private link to reset your password."><div className="form-intro"><div className="step-icon"><KeyRound size={20} /></div><h2>Forgot password?</h2><p>We will never reveal whether an email is registered.</p></div><Toast message={error} /><Toast message={message} tone="success" /><form className="form-stack" onSubmit={submit}><label className="field"><span>Registered email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required /></label><Submit>Send reset link</Submit></form></AuthLayout>; }
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await login(form.email, form.password);
+      const redirect = new URLSearchParams(window.location.search).get('redirect');
+      if (redirect?.startsWith('/') && !redirect.startsWith('//')) {
+        navigate(redirect);
+      } else {
+        const role = result?.user?.role;
+        navigate(
+          role === 'ORGANIZER' ? '/admin'
+            : role === 'PARENT' ? '/relationships'
+              : (role === 'ARBITER' || role === 'CHIEF_ARBITER') ? '/official/tournaments'
+                : '/tournaments'
+        );
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-function ResetPassword() { const { token } = useParams(); const [form, update] = useForm({ password: '', confirmPassword: '' }); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const submit = async (e) => { e.preventDefault(); setBusy(true); try { const result = await api.post('/auth/reset-password', { ...form, token }); setMessage(result.message); } catch (err) { setError(err.message); } finally { setBusy(false); } }; return <AuthLayout eyebrow="Back in control" title={<>Choose a password<br /><em>with staying power.</em></>} description="Create a new password that is unique to your Gambit Guild account."><div className="form-intro"><h2>Reset password</h2><p>Use at least eight characters.</p></div><Toast message={error} /><Toast message={message} tone="success" />{message ? <div className="success-state"><Check size={24} /><h3>Password updated.</h3><NavLink className="button button-primary" to="/login">Log in <ArrowRight size={17} /></NavLink></div> : <form className="form-stack" onSubmit={submit}><PasswordField label="New password" name="password" value={form.password} onChange={update} autoComplete="new-password" /><PasswordField label="Confirm new password" name="confirmPassword" value={form.confirmPassword} onChange={update} autoComplete="new-password" /><Submit busy={busy}>Reset password</Submit></form>}</AuthLayout>; }
+  return (
+    <AuthLayout eyebrow="Welcome back" title={<>The board is<br /><em>waiting.</em></>} description="Sign in to access your role dashboard, tournament registrations, and notifications.">
+      <div className="auth-box">
+        <span className="eyebrow">Member access</span>
+        <h2>Log in</h2>
+        <p>Enter your credentials to continue.</p>
+        <InlineAlert tone="error" message={error} />
+        <form className="form-stack" onSubmit={submit}>
+          <label className="field"><span>Email address</span><input name="email" type="email" value={form.email} onChange={update} placeholder="you@example.com" autoComplete="email" required /></label>
+          <PasswordField label="Password" name="password" value={form.password} onChange={update} autoComplete="current-password" />
+          <div className="form-meta">
+            <NavLink to="/forgot-password">Forgot password?</NavLink>
+            <span>New here? <NavLink to="/register">Create account</NavLink></span>
+          </div>
+          <Submit busy={busy}>Log in</Submit>
+        </form>
+      </div>
+    </AuthLayout>
+  );
+}
 
-function Dashboard() { const { user } = useAuth(); const [form, update] = useForm({ currentPassword: '', password: '', confirmPassword: '' }); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [inviteEmail, setInviteEmail] = useState(''); const submit = async (e) => { e.preventDefault(); setMessage(''); setError(''); try { const result = await api.post('/auth/change-password', form); setMessage(result.message); } catch (err) { setError(err.message); } }; const invite = async (e) => { e.preventDefault(); setMessage(''); setError(''); try { const result = await api.post('/admin/invite', { email: inviteEmail }); setMessage(result.message); setInviteEmail(''); } catch (err) { setError(err.message); } }; return <div className="dashboard"><main className="dash-main"><div className="dash-heading"><div><span className="eyebrow">Settings</span><h1>Good to see you, <em>{user.name.split(' ')[0]}.</em></h1><p>Manage your profile and account security.</p></div><div className="role-badge"><span className="status-dot" /> {user.role.replaceAll('_', ' ')}</div></div><div className="dash-grid"><section className="profile-panel"><div className="panel-heading"><div className="panel-icon"><UserRound size={19} /></div><div><h2>Account overview</h2><p>Your verified member details.</p></div></div><div className="profile-lines"><div><span>Name</span><strong>{user.name}</strong></div><div><span>Email</span><strong>{user.email}</strong></div><div><span>Account type</span><strong>{user.role.replaceAll('_', ' ')}</strong></div></div></section><section className="profile-panel"><div className="panel-heading"><div className="panel-icon"><ShieldCheck size={19} /></div><div><h2>Security</h2><p>Change your password anytime.</p></div></div><Toast message={error} /><Toast message={message} tone="success" /><form className="form-stack compact" onSubmit={submit}><PasswordField label="Current password" name="currentPassword" value={form.currentPassword} onChange={update} autoComplete="current-password" /><PasswordField label="New password" name="password" value={form.password} onChange={update} autoComplete="new-password" /><PasswordField label="Confirm new password" name="confirmPassword" value={form.confirmPassword} onChange={update} autoComplete="new-password" /><button className="button button-secondary">Change password <ArrowRight size={16} /></button></form></section>{user.role === 'ADMIN' && <section className="profile-panel admin-panel"><div className="panel-heading"><div className="panel-icon"><ClipboardCheck size={19} /></div><div><h2>Admin management</h2><p>Invite a verified member to become an administrator.</p></div></div><form className="invite-form" onSubmit={invite}><input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="member@example.com" required /><button className="button button-secondary">Send invite <ArrowRight size={16} /></button></form></section>}</div></main><footer className="dash-footer">Gambit Guild <span>•</span> Account services</footer></div>; }
+function Register() {
+  const [form, update] = useForm({ name: '', email: '', password: '', confirmPassword: '', role: 'PLAYER' });
+  const [error, setError] = useState('');
+  const [fields, setFields] = useState({});
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
 
-function AdminInvite() { const { token } = useParams(); const { user, setUser } = useAuth(); const navigate = useNavigate(); const [error, setError] = useState(''); const [message, setMessage] = useState(''); const accept = async () => { try { const result = await api.post('/admin/accept-invite', { token }); setMessage(result.message); setUser({ ...user, role: 'ADMIN' }); } catch (err) { setError(err.message); } }; return <AuthLayout eyebrow="A trusted invitation" title={<>Step into the<br /><em>inner circle.</em></>} description="Administrator access carries responsibility. Accept only if you recognize the invitation and are ready to help steward the guild."><div className="form-intro"><div className="step-icon"><ShieldCheck size={20} /></div><h2>Admin invitation</h2><p>You are signed in as <strong>{user?.email || 'a member'}</strong>.</p></div><Toast message={error} /><Toast message={message} tone="success" />{message ? <div className="success-state"><Check size={24} /><h3>Access granted.</h3><NavLink className="button button-primary" to="/dashboard">Open dashboard <ArrowRight size={17} /></NavLink></div> : user ? <button className="button button-primary" onClick={accept}>Accept invitation <ArrowRight size={17} /></button> : <button className="button button-primary" onClick={() => navigate(`/login?redirect=${encodeURIComponent(window.location.pathname)}`)}>Log in to accept <ArrowRight size={17} /></button>}</AuthLayout>; }
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await api.post('/auth/register', form);
+      navigate(`/verify-email?email=${encodeURIComponent(form.email)}`);
+    } catch (err) {
+      setError(err.message);
+      setFields(err.fields || {});
+    } finally {
+      setBusy(false);
+    }
+  };
 
-export default function App() { return <Routes>
-  <Route element={<SiteLayout />}>
-    <Route path="/" element={<Home />} />
-    <Route path="/tournaments" element={<Tournaments />} />
-    <Route path="/tournaments/:id" element={<TournamentDetails />} />
-    <Route path="/about" element={<About />} />
-    <Route element={<ProtectedRoute />}>
-      <Route path="/settings" element={<Dashboard />} />
-      <Route path="/tournaments/:id/register" element={<TournamentRegistration />} />
-      <Route path="/admin" element={<OrganizerAdmin />} />
-    </Route>
-  </Route>
-  <Route path="/dashboard" element={<Navigate to="/" replace />} />
-  <Route path="/login" element={<Login />} /><Route path="/register" element={<Register />} /><Route path="/verify-email" element={<VerifyEmail />} /><Route path="/forgot-password" element={<ForgotPassword />} /><Route path="/reset-password/:token" element={<ResetPassword />} /><Route path="/admin-invite/:token" element={<AdminInvite />} /><Route path="*" element={<Navigate to="/" replace />} />
-</Routes>; }
+  return (
+    <AuthLayout eyebrow="Start with intention" title={<>Your next chapter<br /><em>begins here.</em></>} description="Create a verified Player or Parent account for Gambit Guild.">
+      <div className="auth-box">
+        <span className="eyebrow">New member</span>
+        <h2>Create account</h2>
+        <p>All fields are required.</p>
+        <InlineAlert tone="error" message={error} />
+        <form className="form-stack" onSubmit={submit}>
+          <label className="field"><span>Name</span><input name="name" value={form.name} onChange={update} placeholder="Your full name" required />{fields.name && <small className="field-error">{fields.name}</small>}</label>
+          <label className="field"><span>Email address</span><input name="email" type="email" value={form.email} onChange={update} placeholder="you@example.com" required />{fields.email && <small className="field-error">{fields.email}</small>}</label>
+          <div className="form-grid">
+            <PasswordField label="Password" name="password" value={form.password} onChange={update} autoComplete="new-password" error={fields.password} />
+            <PasswordField label="Confirm password" name="confirmPassword" value={form.confirmPassword} onChange={update} autoComplete="new-password" error={fields.confirmPassword} />
+          </div>
+          <label className="field">
+            <span>Account type</span>
+            <span className="select-wrap">
+              <select name="role" value={form.role} onChange={update}>
+                {roles.map((role) => <option key={role.value} value={role.value}>{role.label}</option>)}
+              </select>
+              <ChevronDown size={16} />
+            </span>
+          </label>
+          <p className="helper-text">Organizer accounts are provisioned separately by Gambit Guild.</p>
+          <Submit busy={busy}>Create account</Submit>
+          <div className="form-meta"><span>Already registered? <NavLink to="/login">Log in</NavLink></span></div>
+        </form>
+      </div>
+    </AuthLayout>
+  );
+}
+
+function VerifyEmail() {
+  const email = new URLSearchParams(window.location.search).get('email') || '';
+  const [code, setCode] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.post('/auth/verify-email', { email, code });
+      setMessage(result.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resend = async () => {
+    setError('');
+    try {
+      const result = await api.post('/auth/resend-verification', { email });
+      setMessage(result.message);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <AuthLayout eyebrow="Email verification" title={<>Confirm your<br /><em>inbox.</em></>} description="Enter the six-digit verification code sent to your email address.">
+      <div className="auth-box">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Mail size={20} color="var(--brand)" />
+          <h2>Verify your email</h2>
+        </div>
+        <p>Code sent to <strong>{email}</strong>.</p>
+        <InlineAlert tone="error" message={error} />
+        <InlineAlert tone="success" message={message} />
+        {message && message.includes('created') ? (
+          <div className="form-stack">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--success)' }}>
+              <Check size={20} /> <strong>Account ready</strong>
+            </div>
+            <NavLink className="btn btn-primary" to="/login">Continue to login <ArrowRight size={15} /></NavLink>
+          </div>
+        ) : (
+          <form className="form-stack" onSubmit={submit}>
+            <label className="field"><span>Verification code</span><input className="code-input" inputMode="numeric" maxLength="6" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="000000" required /></label>
+            <Submit busy={busy}>Verify email</Submit>
+            <button type="button" className="btn btn-quiet" onClick={resend}>Resend verification code</button>
+          </form>
+        )}
+      </div>
+    </AuthLayout>
+  );
+}
+
+function ForgotPassword() {
+  const [email, setEmail] = useState('');
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError('');
+    try {
+      const result = await api.post('/auth/forgot-password', { email });
+      setMessage(result.message);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <AuthLayout eyebrow="Password recovery" title={<>Regain your<br /><em>access.</em></>} description="Enter your registered email to receive a password reset link.">
+      <div className="auth-box">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <KeyRound size={20} color="var(--brand)" />
+          <h2>Forgot password?</h2>
+        </div>
+        <p>We never disclose whether an email is registered.</p>
+        <InlineAlert tone="error" message={error} />
+        <InlineAlert tone="success" message={message} />
+        <form className="form-stack" onSubmit={submit}>
+          <label className="field"><span>Registered email</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required /></label>
+          <Submit>Send reset link</Submit>
+        </form>
+      </div>
+    </AuthLayout>
+  );
+}
+
+function ResetPassword() {
+  const { token } = useParams();
+  const [form, update] = useForm({ password: '', confirmPassword: '' });
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.post('/auth/reset-password', { ...form, token });
+      setMessage(result.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <AuthLayout eyebrow="Security" title={<>Choose a new<br /><em>password.</em></>} description="Create a strong password of at least eight characters.">
+      <div className="auth-box">
+        <h2>Reset password</h2>
+        <p>Use at least eight characters.</p>
+        <InlineAlert tone="error" message={error} />
+        <InlineAlert tone="success" message={message} />
+        {message ? (
+          <NavLink className="btn btn-primary" to="/login">Log in <ArrowRight size={15} /></NavLink>
+        ) : (
+          <form className="form-stack" onSubmit={submit}>
+            <PasswordField label="New password" name="password" value={form.password} onChange={update} autoComplete="new-password" />
+            <PasswordField label="Confirm new password" name="confirmPassword" value={form.confirmPassword} onChange={update} autoComplete="new-password" />
+            <Submit busy={busy}>Reset password</Submit>
+          </form>
+        )}
+      </div>
+    </AuthLayout>
+  );
+}
+
+function Dashboard() {
+  const { user, updateSession } = useAuth();
+  const [form, update, setForm] = useForm({ currentPassword: '', password: '', confirmPassword: '' });
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const [emailStep, setEmailStep] = useState({ pendingEmail: '', code: '' });
+  const [emailForm, setEmailForm] = useState({ newEmail: '', currentPassword: '' });
+  const [emailMsg, setEmailMsg] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [emailBusy, setEmailBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setMessage('');
+    setError('');
+    try {
+      const result = await api.post('/auth/change-password', form);
+      setMessage(result.message);
+      setForm({ currentPassword: '', password: '', confirmPassword: '' });
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const requestEmailChange = async (e) => {
+    e.preventDefault();
+    setEmailBusy(true);
+    setEmailError('');
+    setEmailMsg('');
+    try {
+      const res = await api.post('/auth/change-email/request', emailForm);
+      setEmailStep({ pendingEmail: res.pendingEmail || emailForm.newEmail, code: '' });
+      setEmailMsg(res.message);
+    } catch (err) {
+      setEmailError(err.message);
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  const confirmEmailChange = async (e) => {
+    e.preventDefault();
+    setEmailBusy(true);
+    setEmailError('');
+    setEmailMsg('');
+    try {
+      const res = await api.post('/auth/change-email/confirm', { code: emailStep.code });
+      updateSession({ token: res.token, user: res.user });
+      setEmailStep({ pendingEmail: '', code: '' });
+      setEmailForm({ newEmail: '', currentPassword: '' });
+      setEmailMsg(res.message);
+    } catch (err) {
+      setEmailError(err.message);
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Account settings"
+        title={`Hello, ${user.name}`}
+        subtitle="Review your account profile and manage your email and password security."
+        actions={<StatusBadge tone="success">{user.role.replaceAll('_', ' ')}</StatusBadge>}
+      />
+
+      <div className="form-grid">
+        <section className="panel">
+          <div className="panel-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <UserRound size={18} color="var(--brand)" />
+              <h2>Profile &amp; Email</h2>
+            </div>
+          </div>
+          <dl className="facts-grid">
+            <div><dt>Name</dt><dd>{user.name}</dd></div>
+            <div><dt>Email</dt><dd>{user.email}</dd></div>
+            <div><dt>Account role</dt><dd>{user.role.replaceAll('_', ' ')}</dd></div>
+            <div><dt>Email status</dt><dd>{user.emailVerified ? 'Verified' : 'Unverified'}</dd></div>
+          </dl>
+
+          <hr style={{ margin: '18px 0', borderColor: 'var(--border)' }} />
+          <h3 style={{ marginBottom: 6 }}>Change Email Address</h3>
+          <p className="muted" style={{ marginBottom: 12 }}>
+            {user.role === 'PLAYER'
+              ? 'Changing your email requires verification and pauses active Parent–Child links until re-approved.'
+              : 'Verify the new address with a 6-digit code sent to your new inbox.'}
+          </p>
+          <InlineAlert tone="error" message={emailError} onDismiss={() => setEmailError('')} />
+          <InlineAlert tone="success" message={emailMsg} onDismiss={() => setEmailMsg('')} />
+          {emailStep.pendingEmail ? (
+            <form className="form-stack" onSubmit={confirmEmailChange}>
+              <p className="helper-text">Verification code sent to <strong>{emailStep.pendingEmail}</strong>.</p>
+              <label className="field">
+                <span>Verification code *</span>
+                <input
+                  className="code-input"
+                  inputMode="numeric"
+                  maxLength="6"
+                  value={emailStep.code}
+                  onChange={(e) => setEmailStep((curr) => ({ ...curr, code: e.target.value.replace(/\D/g, '') }))}
+                  placeholder="000000"
+                  required
+                />
+              </label>
+              <div className="list-card-actions">
+                <button className="btn btn-primary" disabled={emailBusy}>
+                  {emailBusy ? 'Verifying…' : 'Confirm Email Change'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  disabled={emailBusy}
+                  onClick={() => { setEmailStep({ pendingEmail: '', code: '' }); setEmailError(''); }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form className="form-stack" onSubmit={requestEmailChange}>
+              <label className="field">
+                <span>New email address *</span>
+                <input
+                  type="email"
+                  value={emailForm.newEmail}
+                  onChange={(e) => setEmailForm((curr) => ({ ...curr, newEmail: e.target.value }))}
+                  placeholder="new-email@example.com"
+                  required
+                />
+              </label>
+              <PasswordField
+                label="Current password"
+                name="emailCurrentPassword"
+                value={emailForm.currentPassword}
+                onChange={(e) => setEmailForm((curr) => ({ ...curr, currentPassword: e.target.value }))}
+                autoComplete="current-password"
+              />
+              <div>
+                <button className="btn btn-secondary" disabled={emailBusy}>
+                  {emailBusy ? 'Sending…' : 'Send Verification Code'}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <ShieldCheck size={18} color="var(--brand)" />
+              <h2>Security</h2>
+            </div>
+          </div>
+          <InlineAlert tone="error" message={error} onDismiss={() => setError('')} />
+          <InlineAlert tone="success" message={message} onDismiss={() => setMessage('')} />
+          <form className="form-stack" onSubmit={submit}>
+            <PasswordField label="Current password" name="currentPassword" value={form.currentPassword} onChange={update} autoComplete="current-password" />
+            <PasswordField label="New password" name="password" value={form.password} onChange={update} autoComplete="new-password" />
+            <PasswordField label="Confirm new password" name="confirmPassword" value={form.confirmPassword} onChange={update} autoComplete="new-password" />
+            <div><button className="btn btn-primary">Change Password</button></div>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<SiteLayout />}>
+        <Route path="/" element={<Home />} />
+        <Route path="/tournaments" element={<Tournaments />} />
+        <Route path="/tournaments/:id" element={<TournamentDetails />} />
+        <Route path="/about" element={<About />} />
+        <Route element={<ProtectedRoute />}>
+          <Route path="/settings" element={<Dashboard />} />
+          <Route path="/tournaments/:id/register" element={<TournamentRegistration />} />
+          <Route path="/admin" element={<OrganizerAdmin />} />
+          <Route path="/admin/retention" element={<OrganizerRetentionPage />} />
+          <Route path="/admin/tournaments/:id/edit" element={<OrganizerTournamentEdit />} />
+          <Route path="/admin/tournaments/:id/manage" element={<OrganizerTournamentManagement />} />
+          <Route path="/my-registrations" element={<MyRegistrations />} />
+          <Route path="/my-registrations/:id" element={<MyRegistrationDetails />} />
+          <Route path="/my-registrations/:id/resubmit" element={<RegistrationResubmit />} />
+          <Route path="/admin/registrations" element={<OrganizerRegistrations />} />
+          <Route path="/relationships" element={<Relationships />} />
+          <Route path="/official/tournaments" element={<OfficialTournaments />} />
+          <Route path="/official/tournaments/:id/manage" element={<OfficialTournamentManagePage />} />
+          <Route path="/notifications" element={<NotificationsInbox />} />
+        </Route>
+      </Route>
+      <Route path="/dashboard" element={<Navigate to="/" replace />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Register />} />
+      <Route path="/verify-email" element={<VerifyEmail />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password/:token" element={<ResetPassword />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
