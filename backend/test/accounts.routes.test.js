@@ -565,3 +565,109 @@ test('account database failures return the standard server error response', asyn
   assert.equal(response.status, 500);
   assert.deepEqual(response.data, { error: 'Something went wrong.' });
 });
+
+test('FR-11: child email change verifies new email, rotates tokenVersion, and requires Parent-Child link re-verification', async (t) => {
+  const { accounts, state } = createAccounts();
+  const childUser = {
+    _id: 25,
+    name: 'Child Player',
+    email: 'oldchild@example.com',
+    passwordHash: 'hashed:child-pass-1',
+    role: 'PLAYER',
+    emailVerifiedAt: new Date(currentTime),
+    tokenVersion: 0
+  };
+  state.users.push(childUser);
+
+  const relationships = [
+    { _id: 501, parentId: 80, childId: 25, status: 'ACTIVE' }
+  ];
+  const sentNotifications = [];
+  accounts.findUserForEmailChange = async (id) => state.users.find((u) => u._id === id) || null;
+  accounts.requestEmailChange = async (id, { newEmail, codeHash, expiresAt, sentAt }) => {
+    const u = state.users.find((item) => item._id === id);
+    Object.assign(u, { pendingEmail: newEmail, pendingEmailCodeHash: codeHash, pendingEmailExpiresAt: expiresAt, pendingEmailAttempts: 0, lastEmailChangeSentAt: sentAt });
+    return true;
+  };
+  accounts.incrementEmailChangeAttempts = async (id) => {
+    const u = state.users.find((item) => item._id === id);
+    if (u) u.pendingEmailAttempts = (u.pendingEmailAttempts || 0) + 1;
+  };
+  accounts.confirmEmailChange = async (id, codeHash, onConfirmInSession) => {
+    const u = state.users.find((item) => item._id === id && item.pendingEmailCodeHash === codeHash && item.pendingEmailExpiresAt >= currentTime && (item.pendingEmailAttempts || 0) < 5);
+    if (!u) return { invalid: true };
+    u.email = u.pendingEmail;
+    u.tokenVersion += 1;
+    delete u.pendingEmail;
+    delete u.pendingEmailCodeHash;
+    const affected = onConfirmInSession ? await onConfirmInSession(u, {}) : [];
+    return { ok: true, affectedLinks: affected, user: { ...u, id: u._id, email_verified_at: u.emailVerifiedAt } };
+  };
+
+  const phase4 = {
+    async requireReverificationForChild(childId) {
+      const hits = relationships.filter((r) => r.childId === childId && r.status === 'ACTIVE');
+      for (const r of hits) {
+        r.status = 'PENDING';
+        r.reverificationReason = 'CHILD_EMAIL_CHANGED';
+      }
+      return hits;
+    }
+  };
+  const notifications = {
+    async createNotification(doc) { sentNotifications.push(doc); return { id: sentNotifications.length }; }
+  };
+
+  const mail = [];
+  const passwords = { async hash(v) { return `hashed:${v}`; }, async compare(v, h) { return h === `hashed:${v}`; } };
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createAccountRouter({
+    accounts,
+    jwtSecret,
+    phase4,
+    notifications,
+    sendMail: async (m) => mail.push(m),
+    passwords,
+    now: () => new Date(currentTime)
+  }));
+  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  t.after(() => new Promise((done) => server.close(done)));
+
+  const token = jwt.sign({ sub: 25, ver: 0 }, jwtSecret);
+  const req = async (path, body, tok = token) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+      body: JSON.stringify(body)
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // Wrong password rejected
+  assert.equal((await req('/auth/change-email/request', { newEmail: 'newchild@example.com', currentPassword: 'wrong' })).status, 400);
+
+  // Valid request sends 6-digit OTP
+  const reqRes = await req('/auth/change-email/request', { newEmail: 'newchild@example.com', currentPassword: 'child-pass-1' });
+  assert.equal(reqRes.status, 202);
+  const code = mail[0].text.match(/(\d{6})/)[1];
+
+  // Wrong OTP rejected
+  assert.equal((await req('/auth/change-email/confirm', { code: '000000' })).status, 400);
+
+  // Correct OTP updates email, bumps tokenVersion, pauses ACTIVE Parent link to PENDING, notifies Parent
+  const confirmRes = await req('/auth/change-email/confirm', { code });
+  assert.equal(confirmRes.status, 200);
+  assert.equal(confirmRes.data.user.email, 'newchild@example.com');
+  assert.equal(confirmRes.data.reverifiedRelationshipCount, 1);
+  assert.equal(relationships[0].status, 'PENDING');
+  assert.equal(relationships[0].reverificationReason, 'CHILD_EMAIL_CHANGED');
+  assert.equal(sentNotifications[0].recipientId, 80);
+  assert.equal(sentNotifications[0].type, 'PARENT_LINK_REVERIFICATION_REQUIRED');
+
+  // Old JWT is now rejected due to tokenVersion increment
+  const oldProfileRes = await fetch(`http://127.0.0.1:${server.address().port}/api/user/profile`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  assert.equal(oldProfileRes.status, 401);
+});

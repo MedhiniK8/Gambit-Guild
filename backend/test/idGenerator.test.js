@@ -55,6 +55,17 @@ test('allocates sequential IDs independently for each application collection', a
   assert.equal(await generateId('tournament_assets'), 1);
   assert.equal(await generateId('registrations'), 1);
   assert.equal(await generateId('registration_documents'), 1);
+  assert.equal(await generateId('parent_child_relationships'), 1);
+  assert.equal(await generateId('staff_appointments'), 1);
+  assert.equal(await generateId('rounds'), 1);
+  assert.equal(await generateId('round_scores'), 1);
+  assert.equal(await generateId('standings_snapshots'), 1);
+  assert.equal(await generateId('notifications'), 1);
+  assert.equal(await generateId('announcements'), 1);
+  assert.equal(await generateId('queries'), 1);
+  assert.equal(await generateId('audit_logs'), 1);
+  assert.equal(await generateId('retention_jobs'), 1);
+  assert.equal(await generateId('staff_requests'), 1);
 
   const operations = calls.filter((call) => call.type === 'findOneAndUpdate');
   assert.deepEqual(operations.map((call) => call.filter._id), [
@@ -66,7 +77,18 @@ test('allocates sequential IDs independently for each application collection', a
     'admin_invitations',
     'tournament_assets',
     'registrations',
-    'registration_documents'
+    'registration_documents',
+    'parent_child_relationships',
+    'staff_appointments',
+    'rounds',
+    'round_scores',
+    'standings_snapshots',
+    'notifications',
+    'announcements',
+    'queries',
+    'audit_logs',
+    'retention_jobs',
+    'staff_requests'
   ]);
   assert.ok(calls.filter((call) => call.type === 'collection').every((call) => call.name === 'id_counters'));
   assert.ok(operations.every((call) => (

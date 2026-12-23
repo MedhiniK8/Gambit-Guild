@@ -1,27 +1,112 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Navigate, Outlet, useNavigate, useParams } from 'react-router-dom';
-import { ArrowRight, CalendarDays, MapPin, LogOut, Plus, FileText, Search, SlidersHorizontal, ExternalLink } from 'lucide-react';
-import Brand from '../components/Brand';
-import Toast from '../components/Toast';
+import { NavLink, Navigate, useNavigate, useParams } from 'react-router-dom';
+import {
+  ArrowRight,
+  CalendarDays,
+  ExternalLink,
+  FileText,
+  MapPin,
+  Plus,
+  Search,
+  SlidersHorizontal
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, assetUrl } from '../services/api';
-
-const dateLabel = (value) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(value));
-const hasValue = (value) => value !== undefined && value !== null && value !== '' && (!Array.isArray(value) || value.length > 0);
-const dateText = (value) => hasValue(value) ? dateLabel(value) : null;
-function Fact({ label, value }) { return hasValue(value) ? <div><dt>{label}</dt><dd>{Array.isArray(value) ? value.join(', ') : value}</dd></div> : null; }
-function InfoSection({ title, children }) { return <section className="profile-panel"><h2>{title}</h2><dl className="event-facts">{children}</dl></section>; }
+import OrganizerRegistrationsWorkflow from '../components/OrganizerRegistrationsWorkflow';
+import OrganizerStaffAppointments from '../components/OrganizerStaffAppointments';
+import AppShell from '../components/AppShell';
+import { OrganizerRetentionMonitor, TournamentOperationsWorkspace, TournamentStandingsSection } from './Phase5_6';
+import {
+  buildWithdrawalConfirmationMessage,
+  classifyPlayerRegistrationLifecycle,
+  clearTournamentPublishError,
+  getTabA11yIds,
+  setTournamentPublishError
+} from '../utils/uiHelpers';
+import {
+  ConfirmModal,
+  EmptyState,
+  InlineAlert,
+  LoadingState,
+  MetricGrid,
+  PageHeader,
+  SectionTabs,
+  StatusBadge
+} from '../components/ui';
 
 export function SiteLayout() {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
-  return <><header className="site-header"><Brand />
-    <nav aria-label="Main navigation"><NavLink to="/" end>Home</NavLink><NavLink to="/tournaments">Tournaments</NavLink><NavLink to="/about">About us</NavLink><NavLink to="/settings">Settings</NavLink>{user?.role === 'PLAYER' && <NavLink to="/my-registrations">My registrations</NavLink>}{user?.role === 'ORGANIZER' && <NavLink to="/admin">Admin options</NavLink>}</nav>
-    <div className="site-account">{user ? <><span className="member-name">{user.name}</span><button className="icon-button" aria-label="Log out" onClick={() => { logout(); navigate('/'); }}><LogOut size={18} /></button></> : <><NavLink to="/login">Log in</NavLink><NavLink className="nav-cta" to="/register">Sign up</NavLink></>}</div>
-  </header><Outlet /></>;
+  return <AppShell />;
 }
 
-function Heading({ eyebrow, title, children }) { return <div className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1>{children}</div>; }
+const dateLabel = (value) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(value));
+const PARTICIPANT_ROLES = new Set(['PLAYER', 'ORGANIZER', 'ARBITER', 'CHIEF_ARBITER']);
+const OFFICIAL_ELIGIBLE_ROLES = new Set(['PLAYER', 'ARBITER', 'CHIEF_ARBITER']);
+const hasValue = (value) => value !== undefined && value !== null && value !== '' && (!Array.isArray(value) || value.length > 0);
+const dateText = (value) => hasValue(value) ? dateLabel(value) : null;
+const toDateInputValue = (value) => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(0, 10) : '';
+
+function isPastRegistrationDeadline(tournament, current = new Date()) {
+  if (!tournament) return false;
+  if (tournament.registrationClosesAt) return current >= new Date(tournament.registrationClosesAt);
+  return Boolean(tournament.startsAt && current >= new Date(tournament.startsAt));
+}
+
+function Fact({ label, value }) {
+  return hasValue(value) ? (
+    <div>
+      <dt>{label}</dt>
+      <dd>{Array.isArray(value) ? value.join(', ') : value}</dd>
+    </div>
+  ) : null;
+}
+
+function InfoSection({ title, children }) {
+  return (
+    <section className="panel">
+      <div className="panel-header"><h2>{title}</h2></div>
+      <dl className="facts-grid">{children}</dl>
+    </section>
+  );
+}
+
+const registrationStatusLabel = (status) => ({
+  PENDING_VERIFICATION: 'Request Pending',
+  CLARIFICATION_REQUESTED: 'Clarification Requested',
+  VERIFIED: 'Verified',
+  APPROVED: 'Verified',
+  REJECTED: 'Rejected',
+  WITHDRAWN: 'Withdrawn',
+  DISQUALIFIED: 'Disqualified'
+}[status] || status || 'Unknown');
+
+const registrationStatusTone = (status) => ({
+  PENDING_VERIFICATION: 'warning',
+  CLARIFICATION_REQUESTED: 'info',
+  VERIFIED: 'success',
+  APPROVED: 'success',
+  REJECTED: 'danger',
+  WITHDRAWN: 'neutral',
+  DISQUALIFIED: 'danger'
+}[status] || 'neutral');
+
+function Field({ label, name, type = 'text', required = false, ...props }) {
+  return (
+    <label className="field">
+      <span>{label}{required ? ' *' : ''}</span>
+      <input name={name} type={type} required={required} {...props} />
+    </label>
+  );
+}
+
+async function encodeFile(file, kind) {
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(new Error('Could not read attachment. Please select it again.'));
+    reader.readAsDataURL(file);
+  });
+  return { name: file.name, mimeType: file.type, kind, data };
+}
 
 export function Tournaments() {
   const [status, setStatus] = useState('upcoming');
@@ -29,169 +114,1508 @@ export function Tournaments() {
   const [type, setType] = useState('ALL');
   const [format, setFormat] = useState('ALL');
   const [state, setState] = useState({ loading: true, tournaments: [], error: '' });
+
   useEffect(() => {
     let active = true;
     setState({ loading: true, tournaments: [], error: '' });
-    api.get(`/tournaments?status=${status}`).then((data) => { if (active) setState({ ...data, loading: false, error: '' }); }).catch((error) => { if (active) setState({ loading: false, tournaments: [], error: error.message }); });
+    api.get(`/tournaments?status=${status}`)
+      .then((data) => { if (active) setState({ tournaments: data.tournaments || [], loading: false, error: '' }); })
+      .catch((error) => { if (active) setState({ loading: false, tournaments: [], error: error.message }); });
     return () => { active = false; };
   }, [status]);
+
   const visible = state.tournaments.filter((t) => {
     const searchable = `${t.name || ''} ${t.venue || ''}`.toLowerCase();
-    return (!query || searchable.includes(query.toLowerCase())) && (type === 'ALL' || t.tournamentType === type) && (format === 'ALL' || t.format === format);
+    return (!query || searchable.includes(query.toLowerCase())) &&
+      (type === 'ALL' || t.tournamentType === type) &&
+      (format === 'ALL' || t.format === format);
   });
-  return <main className="content-page"><Heading eyebrow="Find your next challenge" title="Tournaments"><p>Explore upcoming events and revisit past tournaments. All times are in IST.</p></Heading>
-    <section className="tournament-toolbar" aria-label="Tournament search and filters"><label className="search-control"><Search size={17} /><span className="sr-only">Search tournaments</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name or venue" /></label><label className="compact-select"><span>Type</span><select value={type} onChange={(e) => setType(e.target.value)}><option value="ALL">All types</option><option value="CLASSICAL">Classical</option><option value="RAPID">Rapid</option><option value="BLITZ">Blitz</option></select></label><label className="compact-select"><span>Format</span><select value={format} onChange={(e) => setFormat(e.target.value)}><option value="ALL">All formats</option><option value="SWISS">Swiss</option><option value="ROUND_WISE_POINTS">Round-wise points</option></select></label><button className="button button-quiet clear-filters" onClick={() => { setQuery(''); setType('ALL'); setFormat('ALL'); setStatus('upcoming'); }}><SlidersHorizontal size={15} /> Clear</button></section><div className="filter-bar" role="group" aria-label="Filter tournaments">{['upcoming', 'past', 'all'].map((value) => <button key={value} aria-pressed={status === value} className={status === value ? 'filter active' : 'filter'} onClick={() => setStatus(value)}>{value === 'all' ? 'All tournaments' : `${value[0].toUpperCase()}${value.slice(1)} tournaments`}</button>)}</div>
-    <Toast message={state.error} />{state.loading ? <div className="skeleton-grid" role="status" aria-label="Loading tournaments">{[1, 2, 3].map((item) => <div className="tournament-skeleton" key={item} />)}</div> : !state.error && !state.tournaments.length ? <div className="empty-state"><CalendarDays size={30} /><h2>No published tournaments yet</h2><p>Published events will appear here. Check back for your next game.</p></div> : !visible.length ? <div className="empty-state"><Search size={30} /><h2>No matching tournaments</h2><p>Try another search term or clear the filters.</p></div> : <div className="tournament-grid">{visible.map((t) => <article className="tournament-card" key={t.id}><div className="card-topline"><span className={`event-status ${t.upcoming ? '' : 'past'}`}>{t.upcoming ? 'Upcoming' : 'Past'}</span>{t.published && <span className="published-label">Published</span>}</div><h2><NavLink to={`/tournaments/${t.id}`}>{t.name}</NavLink></h2><p><CalendarDays size={16} />{dateText(t.startsAt)}{t.endsAt && ` – ${dateText(t.endsAt)}`} IST</p><p><MapPin size={16} />{t.venue}</p><div className="card-meta">{hasValue(t.tournamentType) && <span>{t.tournamentType}</span>}{hasValue(t.format) && <span>{t.format.replaceAll('_', ' ')}</span>}{hasValue(t.totalRounds) && <span>{t.totalRounds} rounds</span>}</div>{hasValue(t.prizePool) && <p>Prize pool: {t.prizePool}</p>}{hasValue(t.entryFee) && <p>Entry fee: {t.entryFee}</p>}{hasValue(t.associations) && <p>Organized by {t.associations}</p>}<p className="card-description">{t.description}</p><NavLink className="text-link" to={`/tournaments/${t.id}`}>View tournament <ArrowRight size={16} /></NavLink></article>)}</div>}
-  </main>;
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Tournament directory"
+        title="Tournaments"
+        subtitle="Explore upcoming events and revisit past tournament standings. All times are in IST."
+      />
+
+      <div className="tabs-bar" role="tablist" aria-label="Tournament status filter">
+        {['upcoming', 'past', 'all'].map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={status === value}
+            className="tab-btn"
+            onClick={() => setStatus(value)}
+          >
+            {value === 'all' ? 'All tournaments' : `${value[0].toUpperCase()}${value.slice(1)} tournaments`}
+          </button>
+        ))}
+      </div>
+
+      <div className="toolbar">
+        <label className="search-box">
+          <Search size={15} aria-hidden="true" />
+          <span className="sr-only">Search tournaments</span>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by tournament name or venue" />
+        </label>
+        <select className="select-input" aria-label="Filter by type" value={type} onChange={(e) => setType(e.target.value)}>
+          <option value="ALL">All types</option>
+          <option value="CLASSICAL">Classical</option>
+          <option value="RAPID">Rapid</option>
+          <option value="BLITZ">Blitz</option>
+        </select>
+        <select className="select-input" aria-label="Filter by format" value={format} onChange={(e) => setFormat(e.target.value)}>
+          <option value="ALL">All formats</option>
+          <option value="SWISS">Swiss</option>
+          <option value="ROUND_WISE_POINTS">Round-wise points</option>
+        </select>
+        <button type="button" className="btn btn-quiet" onClick={() => { setQuery(''); setType('ALL'); setFormat('ALL'); setStatus('upcoming'); }}>
+          <SlidersHorizontal size={14} /> Reset
+        </button>
+      </div>
+
+      <InlineAlert tone="error" message={state.error} />
+
+      {state.loading ? (
+        <div className="skeleton-grid" role="status" aria-label="Loading tournaments">
+          {[1, 2, 3].map((item) => <div className="skeleton-card" key={item} />)}
+        </div>
+      ) : !state.error && !state.tournaments.length ? (
+        <EmptyState
+          icon={<CalendarDays size={28} />}
+          title="No published tournaments yet"
+          description="Published events will appear here when scheduled by Organizers."
+        />
+      ) : !visible.length ? (
+        <EmptyState
+          icon={<Search size={28} />}
+          title="No matching tournaments"
+          description="Try clearing your search or selecting another time filter."
+        />
+      ) : (
+        <div className="card-grid">
+          {visible.map((t) => (
+            <article className="tournament-card" key={t.id}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <StatusBadge tone={t.cancelled ? 'danger' : t.upcoming ? 'success' : 'neutral'}>
+                  {t.cancelled ? 'Cancelled' : t.upcoming ? 'Upcoming' : 'Past'}
+                </StatusBadge>
+                {t.published && <span className="eyebrow">Published</span>}
+              </div>
+              <h2><NavLink to={`/tournaments/${t.id}`}>{t.name}</NavLink></h2>
+              <p className="muted"><CalendarDays size={13} /> {dateText(t.startsAt)} IST</p>
+              <p className="muted"><MapPin size={13} /> {t.venue}</p>
+              <div className="tournament-card-meta">
+                {hasValue(t.tournamentType) && <span className="meta-chip">{t.tournamentType}</span>}
+                {hasValue(t.format) && <span className="meta-chip">{t.format.replaceAll('_', ' ')}</span>}
+                {hasValue(t.totalRounds) && <span className="meta-chip">{t.totalRounds} rounds</span>}
+                {hasValue(t.entryFee) && <span className="meta-chip">Fee: {t.entryFee}</span>}
+              </div>
+              <div style={{ marginTop: 'auto', paddingTop: 6 }}>
+                <NavLink className="text-link" to={`/tournaments/${t.id}`}>
+                  View tournament &amp; standings <ArrowRight size={14} />
+                </NavLink>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function useTournament() {
   const { id } = useParams();
   const [state, setState] = useState({ loading: true });
-  useEffect(() => { let active = true; setState({ loading: true }); api.get(`/tournaments/${id}`).then((data) => { if (active) setState({ ...data, loading: false }); }).catch((error) => { if (active) setState({ error: error.message, loading: false }); }); return () => { active = false; }; }, [id]);
+  useEffect(() => {
+    let active = true;
+    setState({ loading: true });
+    api.get(`/tournaments/${id}`)
+      .then((data) => { if (active) setState({ ...data, loading: false }); })
+      .catch((error) => { if (active) setState({ error: error.message, loading: false }); });
+    return () => { active = false; };
+  }, [id]);
   return state;
 }
 
 export function TournamentDetails() {
   const { user } = useAuth();
   const { tournament: t, loading, error } = useTournament();
-  if (loading) return <main className="content-page" role="status">Loading tournament…</main>;
-  if (error) return <main className="content-page"><Toast message={error} /><NavLink to="/tournaments">Back to tournaments</NavLink></main>;
+  const [staffRole, setStaffRole] = useState('ARBITER');
+  const [staffMsg, setStaffMsg] = useState('');
+  const [staffErr, setStaffErr] = useState('');
+
+  if (loading) return <LoadingState message="Loading tournament details…" />;
+  if (error) return <InlineAlert tone="error" message={error} action={<NavLink className="text-link" to="/tournaments">Back to tournaments</NavLink>} />;
+
   const upcoming = t.upcoming && new Date(t.startsAt) >= new Date();
+  const deadlinePassed = isPastRegistrationDeadline(t);
   const assets = t.assets || [];
   const hasEligibility = [t.maxParticipants, t.ageCategories, t.sections, t.ratingEligibility].some(hasValue);
   const hasFinancial = [t.prizePool, t.entryFee, t.upiPaymentInstructions].some(hasValue);
-  return <main className="content-page"><NavLink className="text-link" to="/tournaments">← All tournaments</NavLink><Heading eyebrow={upcoming ? 'Upcoming tournament' : 'Past tournament'} title={t.name}><p>{dateText(t.startsAt)} IST</p></Heading>
-    <div className="event-layout"><InfoSection title="Basic information"><Fact label="Tournament type" value={t.tournamentType} /><Fact label="Venue" value={t.venue} /><Fact label="Organizing associations" value={t.associations} /><Fact label="Description" value={t.description} /></InfoSection><aside className="profile-panel registration-callout"><CalendarDays size={28} /><h2>{upcoming ? 'Take your seat' : 'Tournament completed'}</h2><p>{upcoming ? 'Sign in with your Player account to fill out the tournament registration form.' : 'Registration is closed for this past tournament.'}</p>{upcoming && (!user || user.role === 'PLAYER') && <NavLink className="button button-primary" to={user ? `/tournaments/${t.id}/register` : `/login?redirect=${encodeURIComponent(`/tournaments/${t.id}/register`)}`}>Register now <ArrowRight size={16} /></NavLink>}{upcoming && user && user.role !== 'PLAYER' && <p className="muted">Tournament registration is available to Player accounts.</p>}</aside></div>
-    <div className="event-layout"><InfoSection title="Schedule"><Fact label="Starts" value={dateText(t.startsAt)} /><Fact label="Ends" value={dateText(t.endsAt)} /><Fact label="Registration opens" value={dateText(t.registrationOpensAt)} /><Fact label="Registration closes" value={dateText(t.registrationClosesAt)} /></InfoSection><InfoSection title="Tournament configuration"><Fact label="Format" value={t.format?.replaceAll('_', ' ')} /><Fact label="Rating category" value={t.ratingCategory} /><Fact label="Total rounds" value={t.totalRounds} /><Fact label="Time control (minutes)" value={t.timeControlMinutes} /><Fact label="Increment (seconds)" value={t.incrementSeconds} /></InfoSection></div>
-    {hasEligibility && <InfoSection title="Eligibility and participation"><Fact label="Maximum participants" value={t.maxParticipants} /><Fact label="Age categories" value={t.ageCategories} /><Fact label="Sections" value={t.sections} /><Fact label="Rating eligibility" value={t.ratingEligibility} /></InfoSection>}
-    {hasFinancial && <InfoSection title="Financial information"><Fact label="Prize pool" value={t.prizePool} /><Fact label="Entry fee" value={t.entryFee} /><Fact label="Payment instructions" value={t.upiPaymentInstructions} /></InfoSection>}
-    {hasValue(t.defaultArrivalGraceMinutes) && <InfoSection title="Additional regulations"><Fact label="Default arrival grace (minutes)" value={t.defaultArrivalGraceMinutes} /></InfoSection>}
-    <section className="profile-panel"><h2>Attachments</h2>{assets.filter((a) => a.kind === 'BROCHURE').map((a) => <a className="button button-secondary" key={a.id} href={assetUrl(a.url)} target="_blank" rel="noreferrer"><FileText size={17} /> View brochure: {a.name}</a>)}{!assets.some((a) => a.kind === 'BROCHURE') && <p className="muted">No brochure attached.</p>}</section>
-    {assets.some((a) => a.kind === 'IMAGE') && <section className="event-gallery" aria-label="Tournament images">{assets.filter((a) => a.kind === 'IMAGE').map((a) => <a key={a.id} href={assetUrl(a.url)} target="_blank" rel="noreferrer"><img src={assetUrl(a.url)} alt={a.name} /></a>)}</section>}
-  </main>;
-}
 
-function Field({ label, name, type = 'text', required = false, ...props }) { return <label className="field"><span>{label}{required ? ' *' : ''}</span><input name={name} type={type} required={required} {...props} /></label>; }
+  const applyAsStaff = async (e) => {
+    e.preventDefault();
+    setStaffErr('');
+    setStaffMsg('');
+    try {
+      await api.post(`/tournaments/${t.id}/staff-applications`, { role: staffRole });
+      setStaffMsg('Staff application submitted for Organizer review.');
+    } catch (err) {
+      setStaffErr(err.message);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow={t.cancelled ? 'Cancelled tournament' : upcoming ? 'Upcoming tournament' : 'Past tournament'}
+        title={t.name}
+        subtitle={`${dateText(t.startsAt)} IST · ${t.venue}`}
+        breadcrumbs={[{ to: '/tournaments', label: 'Tournaments' }, { label: t.name }]}
+        actions={(
+          <>
+            {upcoming && !t.cancelled && !deadlinePassed && (!user || PARTICIPANT_ROLES.has(user.role)) && (
+              <NavLink
+                className="btn btn-primary"
+                to={user ? `/tournaments/${t.id}/register` : `/login?redirect=${encodeURIComponent(`/tournaments/${t.id}/register`)}`}
+              >
+                Register now <ArrowRight size={15} />
+              </NavLink>
+            )}
+            {user?.role === 'ORGANIZER' && (
+              <NavLink className="btn btn-secondary" to={`/admin/tournaments/${t.id}/manage`}>
+                Manage tournament
+              </NavLink>
+            )}
+          </>
+        )}
+      />
+
+      {t.cancelled && (
+        <InlineAlert
+          tone="error"
+          message={`Tournament Cancelled${t.cancellationReason ? `: ${t.cancellationReason}` : '.'}`}
+        />
+      )}
+
+      <div className="form-grid">
+        <InfoSection title="Event Overview">
+          <Fact label="Tournament type" value={t.tournamentType} />
+          <Fact label="Format" value={t.format?.replaceAll('_', ' ')} />
+          <Fact label="Rating category" value={t.ratingCategory} />
+          <Fact label="Total rounds" value={t.totalRounds} />
+          <Fact label="Time control" value={t.timeControlMinutes !== undefined ? `${t.timeControlMinutes} min + ${t.incrementSeconds || 0}s` : null} />
+          <Fact label="Organizing associations" value={t.associations} />
+          <Fact label="Description" value={t.description} />
+        </InfoSection>
+
+        <InfoSection title="Schedule &amp; Registration">
+          <Fact label="Starts" value={dateText(t.startsAt)} />
+          <Fact label="Ends" value={dateText(t.endsAt)} />
+          <Fact label="Registration opens" value={dateText(t.registrationOpensAt)} />
+          <Fact label="Registration closes" value={dateText(t.registrationClosesAt)} />
+          {hasEligibility && <Fact label="Max participants" value={t.maxParticipants} />}
+          {hasEligibility && <Fact label="Age categories" value={t.ageCategories} />}
+          {hasEligibility && <Fact label="Sections" value={t.sections} />}
+          {hasFinancial && <Fact label="Prize pool" value={t.prizePool} />}
+          {hasFinancial && <Fact label="Entry fee" value={t.entryFee} />}
+        </InfoSection>
+      </div>
+
+      {user && !PARTICIPANT_ROLES.has(user.role) && upcoming && !t.cancelled && (
+        <InlineAlert tone="info" message="Parent accounts cannot register players for tournaments." />
+      )}
+
+      {user && !t.cancelled && OFFICIAL_ELIGIBLE_ROLES.has(user.role) && (
+        <section className="panel" style={{ marginTop: 16 }}>
+          <div className="panel-header">
+            <div>
+              <h2>Officiating Application</h2>
+              <p>Apply to serve as an Arbiter or Chief Arbiter for this tournament without changing your global account role.</p>
+            </div>
+          </div>
+          <InlineAlert tone="error" message={staffErr} onDismiss={() => setStaffErr('')} />
+          <InlineAlert tone="success" message={staffMsg} onDismiss={() => setStaffMsg('')} />
+          <form className="toolbar" style={{ marginBottom: 0 }} onSubmit={applyAsStaff}>
+            <select className="select-input" aria-label="Apply role" value={staffRole} onChange={(e) => setStaffRole(e.target.value)}>
+              <option value="ARBITER">Arbiter</option>
+              <option value="CHIEF_ARBITER">Chief Arbiter</option>
+            </select>
+            <button className="btn btn-secondary">Apply as Official</button>
+          </form>
+        </section>
+      )}
+
+      {assets.length > 0 && (
+        <section className="panel" style={{ marginTop: 16 }}>
+          <div className="panel-header"><h2>Brochure &amp; Attachments</h2></div>
+          <div className="list-card-actions">
+            {assets.filter((a) => a.kind === 'BROCHURE').map((a) => (
+              <a className="btn btn-secondary btn-sm" key={a.id} href={assetUrl(a.url)} target="_blank" rel="noreferrer">
+                <FileText size={15} /> {a.name}
+              </a>
+            ))}
+          </div>
+          {assets.some((a) => a.kind === 'IMAGE') && (
+            <div className="event-gallery">
+              {assets.filter((a) => a.kind === 'IMAGE').map((a) => (
+                <a key={a.id} href={assetUrl(a.url)} target="_blank" rel="noreferrer">
+                  <img src={assetUrl(a.url)} alt={a.name} />
+                </a>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <TournamentStandingsSection tournament={t} />
+    </div>
+  );
+}
 
 export function TournamentRegistration() {
   const { user } = useAuth();
   const { tournament: t, loading, error } = useTournament();
-  const navigate = useNavigate(); const [busy, setBusy] = useState(false); const [message, setMessage] = useState(''); const [submitError, setSubmitError] = useState('');
-  if (loading) return <main className="content-page" role="status">Loading registration…</main>;
-  if (error) return <main className="content-page"><Toast message={error} /></main>;
-  if (!t.upcoming || new Date(t.startsAt) < new Date()) return <Navigate to={`/tournaments/${t.id}`} replace />;
-  if (user.role !== 'PLAYER') return <main className="content-page"><Heading title="Player account required"><p>Sign in with a Player account to register for a tournament.</p></Heading><NavLink to={`/tournaments/${t.id}`}>Back to tournament</NavLink></main>;
-  const submit = async (event) => { event.preventDefault(); setBusy(true); setSubmitError(''); setMessage(''); const form = new FormData(event.currentTarget); try { const documents = []; for (const [field, kind] of [['aadhaarDocument', 'AADHAAR'], ['paymentScreenshot', 'PAYMENT_SCREENSHOT'], ['stateAssociationDocument', 'STATE_ASSOCIATION_ID']]) { const file = form.get(field); if (file?.size) documents.push(await encodeFile(file, kind)); } const payload = { fullName: form.get('fullName'), dob: form.get('dob'), fideId: form.get('fideId'), gender: form.get('gender'), stateFederation: form.get('stateFederation'), address: form.get('address'), rapidRating: form.get('rapidRating'), blitzRating: form.get('blitzRating'), standardRating: form.get('standardRating'), mobile: form.get('mobile'), alternativeMobile: form.get('alternativeMobile'), amountPaid: form.get('amountPaid'), upiTransactionId: form.get('upiTransactionId'), senderUpiVpa: form.get('senderUpiVpa'), refundDetails: form.get('refundDetails'), selectedSection: form.get('selectedSection'), ageCategory: form.get('ageCategory'), documents }; const result = await api.post(`/tournaments/${t.id}/registrations`, payload); setMessage(result.message); setTimeout(() => navigate('/my-registrations'), 700); } catch (err) { setSubmitError(err.message); } finally { setBusy(false); } };
-  return <main className="content-page form-page"><NavLink className="text-link" to={`/tournaments/${t.id}`}>← Tournament details</NavLink><Heading eyebrow="Player registration" title={t.name}><p>Submit your information for Organizer review. Documents are stored privately.</p></Heading><Toast message={submitError} /><Toast message={message} tone="success" /><form className="profile-panel event-form" onSubmit={submit}>
-      <fieldset><legend>Player details</legend><div className="form-grid"><Field label="Full name" name="fullName" autoComplete="name" defaultValue={user.name} required /><Field label="Date of birth" name="dob" type="date" max={new Date().toLocaleDateString('en-CA')} required /><Field label="FIDE ID" name="fideId" /><Field label="Gender" name="gender" /><Field label="State / Federation" name="stateFederation" /><label className="field full-width"><span>Address *</span><textarea name="address" autoComplete="street-address" required rows="3" /></label><Field label="Mobile number" name="mobile" type="tel" autoComplete="tel" required /><Field label="Alternative mobile number" name="alternativeMobile" type="tel" /></div></fieldset>
-      {(t.ageCategories?.length || t.sections?.length) && <fieldset><legend>Tournament selection</legend><div className="form-grid">{t.ageCategories?.length ? <label className="field"><span>Age category *</span><select name="ageCategory" required><option value="">Select category</option>{t.ageCategories.map((item) => <option key={item}>{item}</option>)}</select></label> : null}{t.sections?.length ? <label className="field"><span>Section *</span><select name="selectedSection" required><option value="">Select section</option>{t.sections.map((item) => <option key={item}>{item}</option>)}</select></label> : null}</div></fieldset>}
-      <fieldset><legend>Chess ratings</legend><div className="form-grid ratings-grid">{['Rapid', 'Blitz', 'Standard'].map((rating) => <Field key={rating} label={`${rating} rating`} name={`${rating.toLowerCase()}Rating`} type="number" min="0" max="4000" />)}</div>{t.ratingEligibility && <p className="helper-text">Rating eligibility: {t.ratingEligibility}</p>}</fieldset>
-      <fieldset><legend>Payment</legend>{Number(t.entryFee || 0) > 0 ? <><p className="helper-text">Entry fee: {t.entryFee}</p>{t.upiPaymentInstructions && <p className="payment-instructions">{t.upiPaymentInstructions}</p>}<div className="form-grid"><Field label="Amount paid" name="amountPaid" type="number" min="0" step="0.01" required /><Field label="UPI transaction ID" name="upiTransactionId" required /><Field label="Sender UPI VPA" name="senderUpiVpa" /><Field label="Refund details" name="refundDetails" /></div><Field label="Payment screenshot" name="paymentScreenshot" type="file" accept="application/pdf,image/jpeg,image/png" required /></> : <p className="helper-text">No payment is required for this tournament.</p>}</fieldset>
-      <fieldset><legend>Private documents</legend><Field label="Aadhaar / identity document" name="aadhaarDocument" type="file" accept="application/pdf,image/jpeg,image/png" required /><Field label="State association document (optional)" name="stateAssociationDocument" type="file" accept="application/pdf,image/jpeg,image/png" /></fieldset><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Submitting…' : 'Submit registration'}<ArrowRight size={16} /></button><p className="helper-text">Your registration will remain pending until an Organizer verifies the documents and payment.</p>
-    </form></main>;
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [submitError, setSubmitError] = useState('');
+
+  if (loading) return <LoadingState message="Loading registration form…" />;
+  if (error) return <InlineAlert tone="error" message={error} />;
+  if (!t.upcoming || t.cancelled || new Date(t.startsAt) < new Date() || isPastRegistrationDeadline(t)) {
+    return <Navigate to={`/tournaments/${t.id}`} replace />;
+  }
+  const aadhaarRequired = t.requireAadhaar !== false;
+  const stateIdRequired = t.requireStateAssociationId === true;
+  if (!PARTICIPANT_ROLES.has(user.role)) {
+    return (
+      <EmptyState
+        title="Eligible participant account required"
+        description="Parent accounts cannot register players for tournaments."
+        action={<NavLink className="btn btn-secondary" to={`/tournaments/${t.id}`}>Back to tournament</NavLink>}
+      />
+    );
+  }
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setSubmitError('');
+    setMessage('');
+    const form = new FormData(event.currentTarget);
+    try {
+      const documents = [];
+      for (const [field, kind] of [['aadhaarDocument', 'AADHAAR'], ['paymentScreenshot', 'PAYMENT_SCREENSHOT'], ['stateAssociationDocument', 'STATE_ASSOCIATION_ID']]) {
+        const file = form.get(field);
+        if (file?.size) documents.push(await encodeFile(file, kind));
+      }
+      const payload = {
+        fullName: form.get('fullName'),
+        dob: form.get('dob'),
+        fideId: form.get('fideId'),
+        gender: form.get('gender'),
+        stateFederation: form.get('stateFederation'),
+        address: form.get('address'),
+        rapidRating: form.get('rapidRating'),
+        blitzRating: form.get('blitzRating'),
+        standardRating: form.get('standardRating'),
+        mobile: form.get('mobile'),
+        alternativeMobile: form.get('alternativeMobile'),
+        amountPaid: form.get('amountPaid'),
+        upiTransactionId: form.get('upiTransactionId'),
+        senderUpiVpa: form.get('senderUpiVpa'),
+        refundDetails: form.get('refundDetails'),
+        selectedSection: form.get('selectedSection'),
+        ageCategory: form.get('ageCategory'),
+        documents
+      };
+      const result = await api.post(`/tournaments/${t.id}/registrations`, payload);
+      setMessage(result.message);
+      setTimeout(() => navigate('/my-registrations'), 700);
+    } catch (err) {
+      setSubmitError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Player registration"
+        title={`Register — ${t.name}`}
+        subtitle="Submit your details and private documents for Organizer review. Registration remains pending until verified."
+        breadcrumbs={[
+          { to: '/tournaments', label: 'Tournaments' },
+          { to: `/tournaments/${t.id}`, label: t.name },
+          { label: 'Register' }
+        ]}
+      />
+
+      <section className="panel">
+        <InlineAlert tone="error" message={submitError} onDismiss={() => setSubmitError('')} />
+        <InlineAlert tone="success" message={message} />
+        <form className="form-stack" onSubmit={submit}>
+          <fieldset>
+            <legend>Player Details</legend>
+            <div className="form-grid">
+              <Field label="Full name" name="fullName" autoComplete="name" defaultValue={user.name} required />
+              <Field label="Date of birth" name="dob" type="date" max={new Date().toLocaleDateString('en-CA')} required />
+              <Field label="FIDE ID" name="fideId" />
+              <Field label="Gender" name="gender" />
+              <Field label="State / Federation" name="stateFederation" />
+              <Field label="Mobile number" name="mobile" type="tel" autoComplete="tel" required />
+              <Field label="Alternative mobile number" name="alternativeMobile" type="tel" />
+              <label className="field full-width"><span>Address *</span><textarea name="address" autoComplete="street-address" required rows="2" /></label>
+            </div>
+          </fieldset>
+
+          {(t.ageCategories?.length || t.sections?.length) && (
+            <fieldset>
+              <legend>Tournament Selection</legend>
+              <div className="form-grid">
+                {t.ageCategories?.length ? (
+                  <label className="field">
+                    <span>Age category *</span>
+                    <select name="ageCategory" required>
+                      <option value="">Select category</option>
+                      {t.ageCategories.map((item) => <option key={item}>{item}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+                {t.sections?.length ? (
+                  <label className="field">
+                    <span>Section *</span>
+                    <select name="selectedSection" required>
+                      <option value="">Select section</option>
+                      {t.sections.map((item) => <option key={item}>{item}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+            </fieldset>
+          )}
+
+          <fieldset>
+            <legend>Ratings</legend>
+            <div className="form-grid ratings-grid">
+              {['Rapid', 'Blitz', 'Standard'].map((rating) => (
+                <Field key={rating} label={`${rating} rating`} name={`${rating.toLowerCase()}Rating`} type="number" min="0" max="4000" />
+              ))}
+            </div>
+            {t.ratingEligibility && <p className="helper-text">Eligibility: {t.ratingEligibility}</p>}
+          </fieldset>
+
+          <fieldset>
+            <legend>Manual Payment</legend>
+            {Number(t.entryFee || 0) > 0 ? (
+              <>
+                <InlineAlert tone="info" message={`Entry fee: ${t.entryFee}${t.upiPaymentInstructions ? ` · ${t.upiPaymentInstructions}` : ''}`} />
+                <div className="form-grid">
+                  <Field label="Amount paid" name="amountPaid" type="number" min="0" step="0.01" required />
+                  <Field label="UPI transaction ID" name="upiTransactionId" required />
+                  <Field label="Sender UPI VPA" name="senderUpiVpa" />
+                  <Field label="Refund details" name="refundDetails" />
+                  <Field label="Payment screenshot (PDF, PNG, JPEG)" name="paymentScreenshot" type="file" accept="application/pdf,image/jpeg,image/png" required />
+                </div>
+              </>
+            ) : (
+              <p className="helper-text">No payment is required for this tournament.</p>
+            )}
+          </fieldset>
+
+          <fieldset>
+            <legend>Private Identity Documents</legend>
+            <div className="form-grid">
+              <Field
+                label={`Aadhaar / identity document (PDF, PNG, JPEG)${aadhaarRequired ? '' : ' (optional)'}`}
+                name="aadhaarDocument"
+                type="file"
+                accept="application/pdf,image/jpeg,image/png"
+                required={aadhaarRequired}
+              />
+              <Field
+                label={`State association document (PDF, PNG, JPEG)${stateIdRequired ? '' : ' (optional)'}`}
+                name="stateAssociationDocument"
+                type="file"
+                accept="application/pdf,image/jpeg,image/png"
+                required={stateIdRequired}
+              />
+            </div>
+          </fieldset>
+
+          <div>
+            <button type="submit" className="btn btn-primary btn-lg" disabled={busy}>
+              {busy ? 'Submitting…' : 'Submit Registration'} <ArrowRight size={16} />
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
 }
 
-async function encodeFile(file, kind) {
-  const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = () => reject(new Error('Could not read attachment. Please select it again.')); reader.readAsDataURL(file); });
-  return { name: file.name, mimeType: file.type, kind, data };
+function TournamentFields({ values = {} }) {
+  return (
+    <div className="form-grid">
+      <Field label="Tournament name" name="name" maxLength="200" required defaultValue={values.name} />
+      <Field label="Venue" name="venue" maxLength="300" required defaultValue={values.venue} />
+      <Field label="Start date and time" name="startsAt" type="datetime-local" required defaultValue={values.startsAt?.slice(0, 16)} />
+      <Field label="End date and time" name="endsAt" type="datetime-local" defaultValue={values.endsAt?.slice(0, 16)} />
+      <Field label="Registration opening" name="registrationOpensAt" type="datetime-local" defaultValue={values.registrationOpensAt?.slice(0, 16)} />
+      <Field label="Registration closing" name="registrationClosesAt" type="datetime-local" defaultValue={values.registrationClosesAt?.slice(0, 16)} />
+      <Field label="Prize pool" name="prizePool" maxLength="100" defaultValue={values.prizePool} />
+      <Field label="Organizing associations" name="associations" maxLength="500" required defaultValue={values.associations} />
+      <label className="field">
+        <span>Tournament type</span>
+        <select name="tournamentType" defaultValue={values.tournamentType || 'CLASSICAL'}>
+          <option value="CLASSICAL">Classical</option>
+          <option value="RAPID">Rapid</option>
+          <option value="BLITZ">Blitz</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>Rating category</span>
+        <select name="ratingCategory" defaultValue={values.ratingCategory || 'UNRATED'}>
+          <option value="UNRATED">Unrated</option>
+          <option value="FIDE_RATED">FIDE-rated</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>Format</span>
+        <select name="format" defaultValue={values.format || 'SWISS'}>
+          <option value="SWISS">Swiss</option>
+          <option value="ROUND_WISE_POINTS">Round-Wise Point Format</option>
+        </select>
+      </label>
+      <Field label="Total rounds" name="totalRounds" type="number" min="1" defaultValue={values.totalRounds} />
+      <Field label="Time control (minutes)" name="timeControlMinutes" type="number" min="0" defaultValue={values.timeControlMinutes} />
+      <Field label="Increment (seconds)" name="incrementSeconds" type="number" min="0" defaultValue={values.incrementSeconds} />
+      <Field label="Default arrival grace (minutes)" name="defaultArrivalGraceMinutes" type="number" min="0" defaultValue={values.defaultArrivalGraceMinutes} />
+      <Field label="Max participants" name="maxParticipants" type="number" min="1" defaultValue={values.maxParticipants} />
+      <Field label="Entry fee" name="entryFee" type="number" min="0" step="0.01" defaultValue={values.entryFee} />
+      <Field label="Age categories (comma-separated)" name="ageCategories" defaultValue={values.ageCategories?.join(', ')} />
+      <Field label="Sections (comma-separated)" name="sections" defaultValue={values.sections?.join(', ')} />
+      <Field label="Rating eligibility" name="ratingEligibility" defaultValue={values.ratingEligibility} />
+      <Field
+        label="Allowed round scores (comma-separated)"
+        name="allowedScores"
+        defaultValue={(values.allowedScores || [0, 0.5, 1]).join(', ')}
+      />
+      <label className="field">
+        <span>Require Aadhaar / identity document</span>
+        <select name="requireAadhaar" defaultValue={values.requireAadhaar !== false ? 'true' : 'false'}>
+          <option value="true">Required (default)</option>
+          <option value="false">Optional</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>Require State Chess Association ID</span>
+        <select name="requireStateAssociationId" defaultValue={values.requireStateAssociationId === true ? 'true' : 'false'}>
+          <option value="false">Optional (default)</option>
+          <option value="true">Required</option>
+        </select>
+      </label>
+      <label className="field full-width"><span>UPI payment instructions</span><textarea name="upiPaymentInstructions" rows="2" defaultValue={values.upiPaymentInstructions} /></label>
+      <label className="field full-width"><span>Short description</span><textarea name="description" rows="3" maxLength="5000" defaultValue={values.description} /></label>
+      <Field label="Tournament brochure" name="brochure" type="file" accept="application/pdf,image/jpeg,image/png" />
+      <Field label="Tournament images (up to 3)" name="images" type="file" accept="image/jpeg,image/png" multiple />
+    </div>
+  );
 }
 
 export function OrganizerAdmin() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const [owned, setOwned] = useState({ loading: true, tournaments: [] });
-  const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState('ALL');
-  useEffect(() => { if (user.role !== 'ORGANIZER') return undefined; let active = true; api.get('/organizer/tournaments').then((data) => active && setOwned({ loading: false, tournaments: data.tournaments })).catch((err) => active && setOwned({ loading: false, error: err.message, tournaments: [] })); return () => { active = false; }; }, [user.role]);
-  if (user.role !== 'ORGANIZER') return <Navigate to="/" replace />;
+  const [createOpen, setCreateOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [publishErrors, setPublishErrors] = useState({});
+  const [publishingId, setPublishingId] = useState(null);
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState('');
+  const [message, setMessage] = useState('');
+  const [owned, setOwned] = useState({ loading: true, tournaments: [], error: '' });
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+
+  useEffect(() => {
+    if (user?.role !== 'ORGANIZER') return undefined;
+    let active = true;
+    api.get('/organizer/tournaments')
+      .then((data) => active && setOwned({ loading: false, tournaments: data.tournaments || [], error: '' }))
+      .catch((err) => active && setOwned({ loading: false, error: err.message, tournaments: [] }));
+    return () => { active = false; };
+  }, [user?.role]);
+
+  if (user?.role !== 'ORGANIZER') return <Navigate to="/" replace />;
+
   const submit = async (e) => {
-    e.preventDefault(); setError('');
+    e.preventDefault();
+    setError('');
+    setMessage('');
     const form = new FormData(e.currentTarget);
     const brochure = form.get('brochure');
     const images = form.getAll('images').filter((file) => file.size);
     const selected = [...(brochure?.size ? [{ file: brochure, kind: 'BROCHURE' }] : []), ...images.map((file) => ({ file, kind: 'IMAGE' }))];
-    if (images.length > 3 || selected.some(({ file, kind }) => file.size > (kind === 'BROCHURE' ? 1500000 : 750000)) || selected.reduce((sum, { file }) => sum + file.size, 0) > 3000000) { setError('Attach one brochure (max 1.5 MB), up to three images (max 750 KB each), and max 3 MB total.'); return; }
+    if (images.length > 3 || selected.some(({ file, kind }) => file.size > (kind === 'BROCHURE' ? 1500000 : 750000)) || selected.reduce((sum, { file }) => sum + file.size, 0) > 3000000) {
+      setError('Attach one brochure (max 1.5 MB), up to three images (max 750 KB each), and max 3 MB total.');
+      return;
+    }
     setBusy(true);
     try {
       const attachments = await Promise.all(selected.map(({ file, kind }) => encodeFile(file, kind)));
       const csv = (key) => form.get(key).split(',').map((value) => value.trim()).filter(Boolean);
-      const result = await api.post('/tournaments', {
-        name: form.get('name'), venue: form.get('venue'), startsAt: new Date(form.get('startsAt')).toISOString(), endsAt: form.get('endsAt') ? new Date(form.get('endsAt')).toISOString() : undefined,
-        registrationOpensAt: form.get('registrationOpensAt') ? new Date(form.get('registrationOpensAt')).toISOString() : undefined, registrationClosesAt: form.get('registrationClosesAt') ? new Date(form.get('registrationClosesAt')).toISOString() : undefined,
-        prizePool: form.get('prizePool'), associations: form.get('associations'), description: form.get('description'), attachments,
-        tournamentType: form.get('tournamentType'), ratingCategory: form.get('ratingCategory'), format: form.get('format'), totalRounds: form.get('totalRounds') || undefined,
-        timeControlMinutes: form.get('timeControlMinutes') || undefined, incrementSeconds: form.get('incrementSeconds') || undefined, defaultArrivalGraceMinutes: form.get('defaultArrivalGraceMinutes') || undefined,
-        maxParticipants: form.get('maxParticipants') || undefined, entryFee: form.get('entryFee') || undefined,
-        upiPaymentInstructions: form.get('upiPaymentInstructions'), ageCategories: csv('ageCategories'), sections: csv('sections'), ratingEligibility: form.get('ratingEligibility')
+      await api.post('/tournaments', {
+        name: form.get('name'),
+        venue: form.get('venue'),
+        startsAt: new Date(form.get('startsAt')).toISOString(),
+        endsAt: form.get('endsAt') ? new Date(form.get('endsAt')).toISOString() : undefined,
+        registrationOpensAt: form.get('registrationOpensAt') ? new Date(form.get('registrationOpensAt')).toISOString() : undefined,
+        registrationClosesAt: form.get('registrationClosesAt') ? new Date(form.get('registrationClosesAt')).toISOString() : undefined,
+        prizePool: form.get('prizePool'),
+        associations: form.get('associations'),
+        description: form.get('description'),
+        attachments,
+        tournamentType: form.get('tournamentType'),
+        ratingCategory: form.get('ratingCategory'),
+        format: form.get('format'),
+        totalRounds: form.get('totalRounds') || undefined,
+        timeControlMinutes: form.get('timeControlMinutes') || undefined,
+        incrementSeconds: form.get('incrementSeconds') || undefined,
+        defaultArrivalGraceMinutes: form.get('defaultArrivalGraceMinutes') || undefined,
+        maxParticipants: form.get('maxParticipants') || undefined,
+        entryFee: form.get('entryFee') || undefined,
+        upiPaymentInstructions: form.get('upiPaymentInstructions'),
+        ageCategories: csv('ageCategories'),
+        sections: csv('sections'),
+        ratingEligibility: form.get('ratingEligibility'),
+        allowedScores: form.get('allowedScores') || undefined,
+        requireAadhaar: form.get('requireAadhaar') !== 'false',
+        requireStateAssociationId: form.get('requireStateAssociationId') === 'true'
       });
-      setOpen(false); setOwned((current) => ({ ...current, tournaments: [...current.tournaments, { id: result.id, name: form.get('name'), published: false }] }));
-    } catch (err) { setError(err.message); } finally { setBusy(false); }
+      const refreshed = await api.get('/organizer/tournaments');
+      setCreateOpen(false);
+      setMessage('Tournament created as unpublished draft.');
+      setOwned({ loading: false, tournaments: refreshed.tournaments || [], error: '' });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   };
-  const filtered = owned.tournaments.filter((t) => (!query || `${t.name || ''} ${t.venue || ''}`.toLowerCase().includes(query.toLowerCase())) && (statusFilter === 'ALL' || (statusFilter === 'PUBLISHED' ? t.published : !t.published)));
+
+  const filtered = owned.tournaments.filter(
+    (t) => (!query || `${t.name || ''} ${t.venue || ''}`.toLowerCase().includes(query.toLowerCase())) &&
+      (statusFilter === 'ALL' || (statusFilter === 'PUBLISHED' ? t.published : !t.published))
+  );
   const publishedCount = owned.tournaments.filter((t) => t.published).length;
-  return <main className="content-page form-page"><div className="dashboard-heading-row"><Heading eyebrow="Organizer workspace" title="Tournament management"><p>Manage every tournament on Gambit Guild from one professional workspace.</p></Heading><button className="button button-primary" onClick={() => setOpen((value) => !value)}><Plus size={18} /> {open ? 'Close form' : 'Create tournament'}</button></div><Toast message={error || owned.error} />{owned.loading ? <div className="skeleton-grid" role="status"><div className="tournament-skeleton" /><div className="tournament-skeleton" /><div className="tournament-skeleton" /></div> : <><div className="summary-grid"><div className="summary-card"><span>Total tournaments</span><strong>{owned.tournaments.length}</strong></div><div className="summary-card"><span>Published</span><strong>{publishedCount}</strong></div><div className="summary-card"><span>Unpublished</span><strong>{owned.tournaments.length - publishedCount}</strong></div></div><section className="management-panel"><div className="management-toolbar"><label className="search-control"><Search size={17} /><span className="sr-only">Search tournaments</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search tournaments" /></label><select className="status-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="ALL">All statuses</option><option value="PUBLISHED">Published</option><option value="UNPUBLISHED">Unpublished</option></select></div>{!filtered.length ? <div className="empty-state"><h2>No matching tournaments</h2><p>Try another search or status filter.</p></div> : <div className="management-list">{filtered.map((t) => <article className="management-card" key={t.id}><div className="management-card-main"><div className="card-topline"><span className={t.published ? 'published-label' : 'unpublished-label'}>{t.published ? 'Published' : 'Unpublished'}</span><span className="eyebrow">#{t.id}</span></div><h2>{t.name}</h2><p><CalendarDays size={15} />{dateText(t.startsAt)}{t.endsAt && ` – ${dateText(t.endsAt)}`} <MapPin size={15} />{t.venue}</p><div className="card-meta">{hasValue(t.format) && <span>{t.format.replaceAll('_', ' ')}</span>}{hasValue(t.totalRounds) && <span>{t.totalRounds} rounds</span>}{hasValue(t.tournamentType) && <span>{t.tournamentType}</span>}{hasValue(t.entryFee) && <span>Entry fee: {t.entryFee}</span>}{hasValue(t.prizePool) && <span>Prize: {t.prizePool}</span>}</div></div><div className="management-actions"><button className="button button-secondary" onClick={() => navigate(`/admin/tournaments/${t.id}/manage`)}>Manage players</button><button className="button button-quiet" onClick={() => navigate(`/tournaments/${t.id}`)}><ExternalLink size={15} /> View</button><button className="button button-secondary" onClick={() => navigate(`/admin/tournaments/${t.id}/edit`)}>Edit</button>{!t.published && <button className="button button-primary" onClick={async () => { try { await api.post(`/organizer/tournaments/${t.id}/publish`, {}); setOwned((current) => ({ ...current, tournaments: current.tournaments.map((item) => item.id === t.id ? { ...item, published: true } : item) })); } catch (err) { setError(err.message); } }}>Publish</button>}</div></article>)}</div>}</section></>}{open && <section className="form-shell"><h2>Create tournament</h2><p className="muted">New tournaments are private until you publish them.</p><form className="profile-panel event-form" onSubmit={submit}><TournamentFields /><p className="muted">Brochure: PDF, PNG or JPEG, max 1.5 MB. Up to three PNG/JPEG images, max 750 KB each. Max 3 MB total.</p><button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Create tournament'}<ArrowRight size={16} /></button></form></section>}</main>;
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Organizer console"
+        title="Overview &amp; Tournaments"
+        subtitle="Manage all Gambit Guild tournaments. Select a tournament to open its dedicated management workspace."
+        actions={(
+          <button type="button" className="btn btn-primary" onClick={() => { setError(''); setCreateOpen(true); }}>
+            <Plus size={16} /> Create Tournament
+          </button>
+        )}
+      />
+
+      <MetricGrid
+        items={[
+          { label: 'Total Tournaments', value: owned.tournaments.length },
+          { label: 'Published', value: publishedCount },
+          { label: 'Drafts', value: owned.tournaments.length - publishedCount }
+        ]}
+      />
+
+      <InlineAlert tone="error" message={owned.error} />
+      <InlineAlert tone="success" message={message} onDismiss={() => setMessage('')} />
+
+      <section className="panel">
+        <div className="toolbar">
+          <label className="search-box">
+            <Search size={15} aria-hidden="true" />
+            <span className="sr-only">Search tournaments</span>
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search tournaments by name or venue" />
+          </label>
+          <select className="select-input" aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <option value="ALL">All statuses</option>
+            <option value="PUBLISHED">Published</option>
+            <option value="UNPUBLISHED">Drafts</option>
+          </select>
+        </div>
+
+        {owned.loading ? (
+          <LoadingState message="Loading tournaments…" />
+        ) : !filtered.length ? (
+          <EmptyState
+            title="No matching tournaments"
+            description="Create a new tournament or adjust your search filter."
+          />
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Tournament</th>
+                  <th>Start (IST)</th>
+                  <th>Rounds</th>
+                  <th>Status</th>
+                  <th className="num">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((t) => (
+                  <tr key={t.id}>
+                    <td className="tabular">#{t.id}</td>
+                    <td>
+                      <strong>{t.name}</strong>
+                      <div className="muted">{t.venue}</div>
+                    </td>
+                    <td>{dateText(t.startsAt)}</td>
+                    <td className="tabular">{t.totalRounds || '—'}</td>
+                    <td>
+                      <StatusBadge tone={t.cancelled ? 'danger' : t.published ? 'success' : 'warning'}>
+                        {t.cancelled ? 'Cancelled' : t.published ? 'Published' : 'Draft'}
+                      </StatusBadge>
+                    </td>
+                    <td className="num">
+                      <div className="list-card-actions" style={{ justifyContent: 'flex-end' }}>
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate(`/admin/tournaments/${t.id}/manage`)}>
+                          Workspace
+                        </button>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate(`/admin/tournaments/${t.id}/edit`)}>
+                          Edit
+                        </button>
+                        {!t.published && !t.cancelled && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={publishingId === t.id}
+                            onClick={async () => {
+                              setPublishingId(t.id);
+                              setPublishErrors((curr) => clearTournamentPublishError(curr, t.id));
+                              setMessage('');
+                              try {
+                                await api.post(`/organizer/tournaments/${t.id}/publish`, {});
+                                setMessage(`"${t.name}" published.`);
+                                setOwned((curr) => ({ ...curr, tournaments: curr.tournaments.map((item) => (item.id === t.id ? { ...item, published: true } : item)) }));
+                              } catch (err) {
+                                setPublishErrors((curr) => setTournamentPublishError(curr, t.id, err.message));
+                              } finally {
+                                setPublishingId(null);
+                              }
+                            }}
+                          >
+                            {publishingId === t.id ? 'Publishing…' : 'Publish'}
+                          </button>
+                        )}
+                        {t.published && !t.cancelled && !t.roundsLocked && t.standingsStatus !== 'PUBLISHED' && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={publishingId === t.id}
+                            onClick={async () => {
+                              setPublishingId(t.id);
+                              setPublishErrors((curr) => clearTournamentPublishError(curr, t.id));
+                              setMessage('');
+                              try {
+                                await api.post(`/organizer/tournaments/${t.id}/unpublish`, {});
+                                setMessage(`"${t.name}" unpublished.`);
+                                setOwned((curr) => ({ ...curr, tournaments: curr.tournaments.map((item) => (item.id === t.id ? { ...item, published: false } : item)) }));
+                              } catch (err) {
+                                setPublishErrors((curr) => setTournamentPublishError(curr, t.id, err.message));
+                              } finally {
+                                setPublishingId(null);
+                              }
+                            }}
+                          >
+                            {publishingId === t.id ? 'Working…' : 'Unpublish'}
+                          </button>
+                        )}
+                        {!t.cancelled && t.standingsStatus !== 'PUBLISHED' && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => { setCancelTarget(t); setCancelReason(''); setCancelError(''); }}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button type="button" className="btn btn-quiet btn-sm" onClick={() => navigate(`/tournaments/${t.id}`)}>
+                          <ExternalLink size={14} />
+                        </button>
+                      </div>
+                      {publishErrors[t.id] && (
+                        <div style={{ marginTop: 8, textAlign: 'left' }}>
+                          <InlineAlert
+                            tone="error"
+                            message={publishErrors[t.id]}
+                            onDismiss={() => setPublishErrors((curr) => clearTournamentPublishError(curr, t.id))}
+                          />
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <ConfirmModal
+        open={createOpen}
+        title="Create tournament"
+        description="New tournaments are saved as private drafts until published."
+        confirmLabel="Create Tournament"
+        busy={busy}
+        error={error}
+        onCancel={() => setCreateOpen(false)}
+        onConfirm={() => {
+          const formEl = document.getElementById('create-tournament-form');
+          if (formEl) formEl.requestSubmit();
+        }}
+      >
+        <form id="create-tournament-form" onSubmit={submit}>
+          <TournamentFields />
+        </form>
+      </ConfirmModal>
+
+      <ConfirmModal
+        open={Boolean(cancelTarget)}
+        title={`Cancel ${cancelTarget?.name || 'tournament'}`}
+        description="Cancelling preserves all historical registrations and sends an in-website cancellation notice to registered players, active parents, and officials."
+        confirmLabel="Confirm Cancellation"
+        confirmTone="danger"
+        busy={busy}
+        confirmDisabled={cancelReason.trim().length < 5}
+        error={cancelError}
+        onCancel={() => { if (!busy) setCancelTarget(null); }}
+        onConfirm={async () => {
+          if (busy || !cancelTarget) return;
+          setBusy(true);
+          setCancelError('');
+          try {
+            await api.post(`/organizer/tournaments/${cancelTarget.id}/cancel`, { reason: cancelReason.trim() });
+            setOwned((curr) => ({
+              ...curr,
+              tournaments: curr.tournaments.map((item) => (
+                item.id === cancelTarget.id ? { ...item, cancelled: true, cancellationReason: cancelReason.trim() } : item
+              ))
+            }));
+            setMessage(`"${cancelTarget.name}" cancelled and affected users notified.`);
+            setCancelTarget(null);
+          } catch (err) {
+            setCancelError(err.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <label className="field">
+          <span>Cancellation &amp; refund notice (minimum 5 characters) *</span>
+          <textarea
+            rows="3"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            placeholder="Explain the cancellation reason, refund process, and organizer contact details."
+          />
+        </label>
+      </ConfirmModal>
+    </div>
+  );
 }
 
-function TournamentFields({ values = {} }) { return <div className="form-grid"><Field label="Tournament name" name="name" maxLength="200" required defaultValue={values.name} /><Field label="Venue" name="venue" maxLength="300" required defaultValue={values.venue} /><Field label="Start date and time" name="startsAt" type="datetime-local" required defaultValue={values.startsAt?.slice(0, 16)} /><Field label="End date and time" name="endsAt" type="datetime-local" defaultValue={values.endsAt?.slice(0, 16)} /><Field label="Registration opening" name="registrationOpensAt" type="datetime-local" defaultValue={values.registrationOpensAt?.slice(0, 16)} /><Field label="Registration closing" name="registrationClosesAt" type="datetime-local" defaultValue={values.registrationClosesAt?.slice(0, 16)} /><Field label="Prize pool" name="prizePool" maxLength="100" defaultValue={values.prizePool} /><Field label="Organizing associations" name="associations" maxLength="500" required defaultValue={values.associations} /><label className="field"><span>Tournament type</span><select name="tournamentType" defaultValue={values.tournamentType || 'CLASSICAL'}><option value="CLASSICAL">Classical</option><option value="RAPID">Rapid</option><option value="BLITZ">Blitz</option></select></label><label className="field"><span>Rating category</span><select name="ratingCategory" defaultValue={values.ratingCategory || 'UNRATED'}><option value="UNRATED">Unrated</option><option value="FIDE_RATED">FIDE-rated</option></select></label><label className="field"><span>Format</span><select name="format" defaultValue={values.format || 'SWISS'}><option value="SWISS">Swiss</option><option value="ROUND_WISE_POINTS">Round-Wise Point Format</option></select></label><Field label="Total rounds" name="totalRounds" type="number" min="1" defaultValue={values.totalRounds} /><Field label="Time control (minutes)" name="timeControlMinutes" type="number" min="0" defaultValue={values.timeControlMinutes} /><Field label="Increment (seconds)" name="incrementSeconds" type="number" min="0" defaultValue={values.incrementSeconds} /><Field label="Default arrival grace (minutes)" name="defaultArrivalGraceMinutes" type="number" min="0" defaultValue={values.defaultArrivalGraceMinutes} /><Field label="Max participants" name="maxParticipants" type="number" min="1" defaultValue={values.maxParticipants} /><Field label="Entry fee" name="entryFee" type="number" min="0" step="0.01" defaultValue={values.entryFee} /><Field label="Age categories (comma-separated)" name="ageCategories" defaultValue={values.ageCategories?.join(', ')} /><Field label="Sections (comma-separated)" name="sections" defaultValue={values.sections?.join(', ')} /><Field label="Rating eligibility" name="ratingEligibility" defaultValue={values.ratingEligibility} /><label className="field full-width"><span>UPI payment instructions</span><textarea name="upiPaymentInstructions" rows="2" defaultValue={values.upiPaymentInstructions} /></label><label className="field full-width"><span>Short description</span><textarea name="description" rows="4" maxLength="5000" defaultValue={values.description} /></label><Field label="Tournament brochure" name="brochure" type="file" accept="application/pdf,image/jpeg,image/png" /><Field label="Tournament images" name="images" type="file" accept="image/jpeg,image/png" multiple /></div>; }
+export function OrganizerRetentionPage() {
+  const { user } = useAuth();
+  if (user?.role !== 'ORGANIZER') return <Navigate to="/" replace />;
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Administration"
+        title="Document Retention"
+        subtitle="Monitor the automatic one-month post-tournament sensitive document deletion scheduler."
+      />
+      <OrganizerRetentionMonitor />
+    </div>
+  );
+}
 
 export function OrganizerTournamentEdit() {
-  const { user } = useAuth(); const { id } = useParams(); const navigate = useNavigate();
-  const [state, setState] = useState({ loading: true }); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  useEffect(() => { let active = true; api.get(`/organizer/tournaments/${id}`).then((data) => active && setState({ loading: false, tournament: data.tournament })).catch((err) => active && setState({ loading: false, error: err.message })); return () => { active = false; }; }, [id]);
-  if (user.role !== 'ORGANIZER') return <Navigate to="/" replace />;
-  if (state.loading) return <main className="content-page" role="status">Loading tournament…</main>;
-  if (state.error) return <main className="content-page"><Toast message={state.error} /></main>;
-  const submit = async (e) => { e.preventDefault(); setBusy(true); setError(''); const form = new FormData(e.currentTarget); const csv = (key) => form.get(key).split(',').map((value) => value.trim()).filter(Boolean); const body = {}; for (const key of ['name', 'venue', 'prizePool', 'associations', 'description', 'tournamentType', 'ratingCategory', 'format', 'totalRounds', 'timeControlMinutes', 'incrementSeconds', 'defaultArrivalGraceMinutes', 'maxParticipants', 'entryFee', 'upiPaymentInstructions', 'ratingEligibility']) if (form.get(key) !== '') body[key] = form.get(key); for (const key of ['startsAt', 'endsAt', 'registrationOpensAt', 'registrationClosesAt']) if (form.get(key)) body[key] = new Date(form.get(key)).toISOString(); body.ageCategories = csv('ageCategories'); body.sections = csv('sections'); try { await api.patch(`/organizer/tournaments/${id}`, body); const brochure = form.get('brochure'); const images = form.getAll('images').filter((file) => file.size); if (brochure?.size || images.length) { const selected = [...(brochure?.size ? [{ file: brochure, kind: 'BROCHURE' }] : []), ...images.map((file) => ({ file, kind: 'IMAGE' }))]; if (images.length > 3 || selected.some(({ file, kind }) => file.size > (kind === 'BROCHURE' ? 1500000 : 750000)) || selected.reduce((sum, { file }) => sum + file.size, 0) > 3000000) throw new Error('Attach one brochure (max 1.5 MB), up to three images (max 750 KB each), and max 3 MB total.'); await api.put(`/organizer/tournaments/${id}/assets`, { attachments: await Promise.all(selected.map(({ file, kind }) => encodeFile(file, kind))) }); } navigate('/admin'); } catch (err) { setError(err.message); } finally { setBusy(false); } };
-  return <main className="content-page form-page"><NavLink className="text-link" to="/admin">← Organizer dashboard</NavLink><Heading eyebrow="Tournament management" title={`Edit ${state.tournament.name}`}><p>Round count becomes read-only after Round 1 opens.</p></Heading><Toast message={error} /><form className="profile-panel event-form" onSubmit={submit}><TournamentFields values={state.tournament} /><button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}<ArrowRight size={16} /></button></form></main>;
-}
+  const { user } = useAuth();
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const [state, setState] = useState({ loading: true });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
-export function MyRegistrations() {
-  const [state, setState] = useState({ loading: true, registrations: [] });
-  useEffect(() => { let active = true; api.get('/my/registrations').then((data) => active && setState({ loading: false, registrations: data.registrations })).catch((error) => active && setState({ loading: false, registrations: [], error: error.message })); return () => { active = false; }; }, []);
-  return <main className="content-page"><Heading eyebrow="Player account" title="My registrations"><p>Track registration and manual payment review status for your tournaments.</p></Heading><Toast message={state.error} />{state.loading ? <p role="status">Loading registrations…</p> : !state.registrations.length ? <div className="empty-state"><h2>No registrations yet</h2><p>Register for an upcoming published tournament to see it here.</p><NavLink className="button button-primary" to="/tournaments">Browse tournaments</NavLink></div> : <div className="management-list">{state.registrations.map((item) => <article className="management-card" key={item.id}><div className="management-card-main"><div className="card-topline"><span className={`registration-status status-${item.status.toLowerCase()}`}>{item.status}</span><span className="eyebrow">Registration #{item.id}</span></div><h2>{item.tournamentName || `Tournament #${item.tournamentId}`}</h2><p>{item.fullName} · Payment: {item.paymentStatus.replaceAll('_', ' ')} · Submitted {dateText(item.createdAt)}</p>{item.reviewReason && <p className="review-reason">{item.reviewReason}</p>}</div><NavLink className="button button-quiet" to={`/my-registrations/${item.id}`}>View details</NavLink></article>)}</div>}</main>;
-}
+  useEffect(() => {
+    if (user?.role !== 'ORGANIZER') return undefined;
+    let active = true;
+    api.get(`/organizer/tournaments/${id}`)
+      .then((data) => active && setState({ loading: false, tournament: data.tournament }))
+      .catch((err) => active && setState({ loading: false, error: err.message }));
+    return () => { active = false; };
+  }, [id, user?.role]);
 
-export function MyRegistrationDetails() {
-  const { id } = useParams(); const [state, setState] = useState({ loading: true });
-  useEffect(() => { let active = true; api.get(`/my/registrations/${id}`).then((data) => active && setState({ loading: false, registration: data.registration })).catch((error) => active && setState({ loading: false, error: error.message })); return () => { active = false; }; }, [id]);
-  if (state.loading) return <main className="content-page" role="status">Loading registration…</main>;
-  if (state.error) return <main className="content-page"><Toast message={state.error} /></main>;
-  const r = state.registration;
-  return <main className="content-page"><NavLink className="text-link" to="/my-registrations">← My registrations</NavLink><Heading eyebrow="Registration details" title={r.tournamentName || `Registration #${r.id}`}><p>Registration #{r.id} · Submitted {dateText(r.createdAt)}</p></Heading><section className="profile-panel"><div className={`registration-status status-${r.status.toLowerCase()}`}>{r.status}</div><dl className="event-facts"><Fact label="Payment status" value={r.paymentStatus?.replaceAll('_', ' ')} /><Fact label="Payment review reason" value={r.paymentReviewReason} /><Fact label="Payment reviewed" value={dateText(r.paymentReviewedAt)} /><Fact label="Full name" value={r.fullName} /><Fact label="Date of birth" value={r.dob} /><Fact label="Age at tournament" value={r.ageAtTournament} /><Fact label="Gender" value={r.gender} /><Fact label="Address" value={r.address} /><Fact label="Mobile" value={r.mobile} /><Fact label="Alternative mobile" value={r.alternativeMobile} /><Fact label="FIDE ID" value={r.fideId} /><Fact label="State / federation" value={r.stateFederation} /><Fact label="Rapid rating" value={r.rapidRating} /><Fact label="Blitz rating" value={r.blitzRating} /><Fact label="Standard rating" value={r.standardRating} /><Fact label="Section" value={r.selectedSection} /><Fact label="Age category" value={r.ageCategory} /><Fact label="Amount paid" value={r.amountPaid} /><Fact label="UPI transaction ID" value={r.upiTransactionId} /><Fact label="Sender UPI VPA" value={r.senderUpiVpa} /><Fact label="Refund details" value={r.refundDetails} /><Fact label="Submitted" value={dateText(r.createdAt)} /><Fact label="Reviewed" value={dateText(r.reviewedAt)} /><Fact label="Last updated" value={dateText(r.updatedAt)} /></dl>{r.reviewReason && <div className="review-reason"><strong>Organizer rejection reason</strong><p>{r.reviewReason}</p><small>Rejected {dateText(r.reviewedAt)}</small></div>}{r.documents?.length > 0 && <div className="document-list"><h3>Submitted documents</h3>{r.documents.map((document) => <span key={document.id} className="document-meta">{document.name} · {document.kind}</span>)}</div>}{r.status === 'REJECTED' && <NavLink className="button button-primary" to={`/my-registrations/${r.id}/resubmit`}>Edit and resubmit <ArrowRight size={16} /></NavLink>}</section></main>;
-}
+  if (user?.role !== 'ORGANIZER') return <Navigate to="/" replace />;
+  if (state.loading) return <LoadingState message="Loading tournament configuration…" />;
+  if (state.error) return <InlineAlert tone="error" message={state.error} />;
 
-export function RegistrationResubmit() {
-  const { id } = useParams(); const navigate = useNavigate(); const [state, setState] = useState({ loading: true }); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [review, setReview] = useState(null);
-  useEffect(() => { let active = true; api.get(`/my/registrations/${id}`).then((data) => active && setState({ loading: false, registration: data.registration })).catch((err) => active && setState({ loading: false, error: err.message })); return () => { active = false; }; }, [id]);
-  if (state.loading) return <main className="content-page" role="status">Loading correction form…</main>;
-  if (state.error) return <main className="content-page"><Toast message={state.error} /></main>;
-  const r = state.registration;
-  if (r.status !== 'REJECTED') return <main className="content-page"><Toast message="Only rejected registrations can be corrected and resubmitted." /></main>;
-  const submit = async (event, confirm = false) => { if (!confirm) { event.preventDefault(); const form = new FormData(event.currentTarget); setReview(Object.fromEntries(form.entries())); return; } setBusy(true); setError(''); try { const form = event; const documents = []; for (const [field, kind] of [['aadhaarDocument', 'AADHAAR'], ['paymentScreenshot', 'PAYMENT_SCREENSHOT'], ['stateAssociationDocument', 'STATE_ASSOCIATION_ID']]) { const file = form[field]; if (file?.size) documents.push(await encodeFile(file, kind)); } const payload = {}; for (const key of ['fullName', 'dob', 'fideId', 'gender', 'stateFederation', 'address', 'rapidRating', 'blitzRating', 'standardRating', 'mobile', 'alternativeMobile', 'amountPaid', 'upiTransactionId', 'senderUpiVpa', 'refundDetails', 'selectedSection', 'ageCategory']) payload[key] = form[key] || ''; payload.documents = documents; await api.post(`/my/registrations/${id}/resubmit`, payload); navigate('/my-registrations'); } catch (err) { setError(err.message); } finally { setBusy(false); } };
-  const values = { fullName: r.fullName, dob: r.dob, fideId: r.fideId, gender: r.gender, stateFederation: r.stateFederation, address: r.address, rapidRating: r.rapidRating, blitzRating: r.blitzRating, standardRating: r.standardRating, mobile: r.mobile, alternativeMobile: r.alternativeMobile, amountPaid: r.amountPaid, upiTransactionId: r.upiTransactionId, senderUpiVpa: r.senderUpiVpa, refundDetails: r.refundDetails, selectedSection: r.selectedSection, ageCategory: r.ageCategory };
-  return <main className="content-page form-page"><NavLink className="text-link" to={`/my-registrations/${id}`}>← Registration details</NavLink><Heading eyebrow="Correct and resubmit" title={r.tournamentName}><p>Your previous submission was rejected. Correct the details and submit a new review request.</p></Heading><Toast message={error} />{review ? <section className="profile-panel"><h2>Review before submitting</h2><p>Please confirm these corrected details. A new registration will be created and the rejected record will remain unchanged.</p><dl className="event-facts"><Fact label="Full name" value={review.fullName} /><Fact label="Date of birth" value={review.dob} /><Fact label="Address" value={review.address} /><Fact label="Mobile" value={review.mobile} /><Fact label="Section" value={review.selectedSection} /><Fact label="Amount paid" value={review.amountPaid} /></dl><div className="management-actions"><button className="button button-quiet" onClick={() => setReview(null)}>Back to edit</button><button className="button button-primary" disabled={busy} onClick={() => submit(review, true)}>{busy ? 'Submitting…' : 'Confirm and submit'} <ArrowRight size={16} /></button></div></section> : <form id="resubmit-form" className="profile-panel event-form" onSubmit={submit}><Field label="Full name" name="fullName" required defaultValue={values.fullName} /><Field label="Date of birth" name="dob" type="date" required defaultValue={values.dob} /><Field label="FIDE ID" name="fideId" defaultValue={values.fideId} /><Field label="Gender" name="gender" defaultValue={values.gender} /><Field label="State / federation" name="stateFederation" defaultValue={values.stateFederation} /><label className="field full-width"><span>Address *</span><textarea name="address" required defaultValue={values.address} /></label><Field label="Rapid rating" name="rapidRating" type="number" defaultValue={values.rapidRating} /><Field label="Blitz rating" name="blitzRating" type="number" defaultValue={values.blitzRating} /><Field label="Standard rating" name="standardRating" type="number" defaultValue={values.standardRating} /><Field label="Mobile" name="mobile" required defaultValue={values.mobile} /><Field label="Alternative mobile" name="alternativeMobile" defaultValue={values.alternativeMobile} /><Field label="Amount paid" name="amountPaid" type="number" min="0" step="0.01" required defaultValue={values.amountPaid} /><Field label="UPI transaction ID" name="upiTransactionId" required defaultValue={values.upiTransactionId} /><Field label="Sender UPI VPA" name="senderUpiVpa" defaultValue={values.senderUpiVpa} /><Field label="Refund details" name="refundDetails" defaultValue={values.refundDetails} /><Field label="Section" name="selectedSection" defaultValue={values.selectedSection} /><Field label="Age category" name="ageCategory" defaultValue={values.ageCategory} /><p className="field-hint full-width">Upload replacement documents for this new submission. They are not copied from the rejected record.</p><Field label="Aadhaar / identity document" name="aadhaarDocument" type="file" accept="image/jpeg,image/png,application/pdf" required /><Field label="Payment screenshot" name="paymentScreenshot" accept="image/jpeg,image/png,application/pdf" type="file" /><Field label="State association ID" name="stateAssociationDocument" type="file" accept="image/jpeg,image/png,application/pdf" /><button className="button button-primary">Review corrected submission <ArrowRight size={16} /></button></form>}</main>;
-}
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    const form = new FormData(e.currentTarget);
+    const csv = (key) => form.get(key).split(',').map((value) => value.trim()).filter(Boolean);
+    const body = {};
+    for (const key of ['name', 'venue', 'prizePool', 'associations', 'description', 'tournamentType', 'ratingCategory', 'format', 'totalRounds', 'timeControlMinutes', 'incrementSeconds', 'defaultArrivalGraceMinutes', 'maxParticipants', 'entryFee', 'upiPaymentInstructions', 'ratingEligibility']) {
+      if (form.get(key) !== '') body[key] = form.get(key);
+    }
+    for (const key of ['startsAt', 'endsAt', 'registrationOpensAt', 'registrationClosesAt']) {
+      if (form.get(key)) body[key] = new Date(form.get(key)).toISOString();
+    }
+    body.ageCategories = csv('ageCategories');
+    body.sections = csv('sections');
+    body.requireAadhaar = form.get('requireAadhaar') !== 'false';
+    body.requireStateAssociationId = form.get('requireStateAssociationId') === 'true';
+    if (!state.tournament.roundsLocked && form.get('allowedScores')) {
+      body.allowedScores = form.get('allowedScores');
+    }
+    try {
+      await api.patch(`/organizer/tournaments/${id}`, body);
+      const brochure = form.get('brochure');
+      const images = form.getAll('images').filter((file) => file.size);
+      if (brochure?.size || images.length) {
+        const selected = [...(brochure?.size ? [{ file: brochure, kind: 'BROCHURE' }] : []), ...images.map((file) => ({ file, kind: 'IMAGE' }))];
+        if (images.length > 3 || selected.some(({ file, kind }) => file.size > (kind === 'BROCHURE' ? 1500000 : 750000)) || selected.reduce((sum, { file }) => sum + file.size, 0) > 3000000) {
+          throw new Error('Attach one brochure (max 1.5 MB), up to three images (max 750 KB each), and max 3 MB total.');
+        }
+        await api.put(`/organizer/tournaments/${id}/assets`, { attachments: await Promise.all(selected.map(({ file, kind }) => encodeFile(file, kind))) });
+      }
+      navigate(`/admin/tournaments/${id}/manage`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-export function OrganizerRegistrations({ initialTournamentId = null, embedded = false } = {}) {
-  const [state, setState] = useState({ loading: true, registrations: [] }); const [query, setQuery] = useState(''); const [status, setStatus] = useState('ALL'); const [tournamentId, setTournamentId] = useState(initialTournamentId || 'ALL'); const [tournamentList, setTournamentList] = useState([]); const [selected, setSelected] = useState(null); const [error, setError] = useState(''); const [participants, setParticipants] = useState([]); const [rejection, setRejection] = useState(null); const [rejectionReason, setRejectionReason] = useState('');
-  const load = () => { setState((current) => ({ ...current, loading: true })); const params = new URLSearchParams(); if (query) params.set('search', query); if (status !== 'ALL') params.set('status', status); if (tournamentId !== 'ALL') params.set('tournamentId', tournamentId); api.get(`/organizer/registrations?${params}`).then((data) => setState({ loading: false, registrations: data.registrations })).catch((err) => setState({ loading: false, registrations: [], error: err.message })); };
-  useEffect(() => { if (!initialTournamentId) api.get('/organizer/tournaments').then((data) => setTournamentList(data.tournaments)).catch((err) => setError(err.message)); }, [initialTournamentId]);
-  useEffect(() => { load(); }, [status, tournamentId]);
-  const open = async (id) => { try { const data = await api.get(`/organizer/registrations/${id}`); setSelected(data.registration); } catch (err) { setError(err.message); } };
-  const action = async (path, body = {}) => { try { await api.patch(path, body); setSelected(null); setRejection(null); setRejectionReason(''); load(); } catch (err) { setError(err.message); } };
-  const downloadDocument = async (file) => { try { const token = localStorage.getItem('gambit_token'); const response = await fetch(assetUrl(`/api/organizer/registrations/${selected.id}/documents/${file.id}`), { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error('Document download failed.'); const url = URL.createObjectURL(await response.blob()); const link = window.document.createElement('a'); link.href = url; link.download = file.name; link.click(); URL.revokeObjectURL(url); } catch (err) { setError(err.message); } };
-  const showParticipants = async () => { if (!selected) return; try { const data = await api.get(`/organizer/tournaments/${selected.tournamentId}/participants`); setParticipants(data.participants); } catch (err) { setError(err.message); } };
-  return <main className="content-page"><Heading eyebrow="Organizer workspace" title="Registration management"><p>Review player registrations, private documents, payments, and approved participants across all tournaments.</p></Heading><Toast message={error || state.error} /><section className="management-panel"><div className="registration-tabs"><button className={status === 'ALL' ? 'active' : ''} onClick={() => setStatus('ALL')}>All</button><button className={status === 'PENDING' ? 'active' : ''} onClick={() => setStatus('PENDING')}>Pending</button><button className={status === 'APPROVED' ? 'active' : ''} onClick={() => setStatus('APPROVED')}>Approved</button><button className={status === 'REJECTED' ? 'active' : ''} onClick={() => setStatus('REJECTED')}>Rejected</button></div><div className="management-toolbar"><label className="search-control"><Search size={17} /><span className="sr-only">Search registrations</span><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load()} placeholder="Search name or registration ID" /></label><select className="status-select" value={tournamentId} onChange={(e) => setTournamentId(e.target.value)}><option value="ALL">All tournaments</option>{tournamentList.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><button className="button button-secondary" onClick={load}>Search</button></div>{state.loading ? <p role="status">Loading registrations…</p> : !state.registrations.length ? <div className="empty-state"><h2>No registrations found</h2><p>Try a different search, tournament, or status filter.</p></div> : <div className="management-list">{state.registrations.map((item) => <article className="management-card" key={item.id}><div className="management-card-main"><div className="card-topline"><span className={`registration-status status-${item.status.toLowerCase()}`}>{item.status}</span><span className="eyebrow">#{item.id}</span></div><h2>{item.fullName}</h2><p>Tournament #{item.tournamentId} · Payment: {item.paymentStatus.replaceAll('_', ' ')}</p></div><button className="button button-secondary" onClick={() => open(item.id)}>Review</button></article>)}</div>}</section>{selected && <section className="profile-panel review-panel"><div className="panel-heading"><div><span className="eyebrow">Registration #{selected.id}</span><h2>{selected.fullName}</h2></div><button className="button button-quiet" onClick={() => setSelected(null)}>Close</button></div><dl className="event-facts"><Fact label="Status" value={selected.status} /><Fact label="Payment status" value={selected.paymentStatus} /><Fact label="Payment reason" value={selected.paymentReviewReason} /><Fact label="Address" value={selected.address} /><Fact label="Mobile" value={selected.mobile} /><Fact label="Amount paid" value={selected.amountPaid} /><Fact label="UPI transaction ID" value={selected.upiTransactionId} /><Fact label="Ratings" value={[selected.rapidRating && `Rapid ${selected.rapidRating}`, selected.blitzRating && `Blitz ${selected.blitzRating}`, selected.standardRating && `Standard ${selected.standardRating}`].filter(Boolean)} /><Fact label="Submitted" value={dateText(selected.createdAt)} /></dl>{selected.reviewReason && <div className="review-reason"><strong>Rejection reason</strong><p>{selected.reviewReason}</p></div>}<div className="document-list">{selected.documents?.map((document) => <button className="button button-quiet" key={document.id} onClick={() => downloadDocument(document)}><FileText size={15} /> {document.name}</button>)}</div>{rejection && <div className="rejection-form"><label className="field"><span>{rejection === 'PAYMENT' ? 'State your reason for rejecting payment' : 'State your reason for rejection'}</span><textarea value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} rows="4" /></label><div className="management-actions"><button className="button button-quiet" onClick={() => { setRejection(null); setRejectionReason(''); }}>Cancel</button><button className="button button-primary" disabled={!rejectionReason.trim()} onClick={() => action(`/organizer/registrations/${selected.id}/${rejection === 'PAYMENT' ? 'payment' : 'reject'}`, rejection === 'PAYMENT' ? { status: 'REJECTED', reason: rejectionReason.trim() } : { reason: rejectionReason.trim() })}>Confirm rejection</button></div></div>}<div className="management-actions"><button className="button button-secondary" onClick={() => action(`/organizer/registrations/${selected.id}/payment`, { status: 'VERIFIED', ...(selected.paymentStatus === 'REJECTED' ? { reason: 'Organizer correction' } : {}) })}>Verify payment</button><button className="button button-quiet" onClick={() => { setRejection('PAYMENT'); setRejectionReason(''); }}>Reject payment</button><button className="button button-primary" onClick={() => action(`/organizer/registrations/${selected.id}/approve`)}>Approve registration</button><button className="button button-quiet" onClick={() => { setRejection('REGISTRATION'); setRejectionReason(''); }}>Reject registration</button><button className="button button-secondary" onClick={showParticipants}>Approved participants</button></div>{participants.length > 0 && <div className="participant-list"><h3>Approved participants</h3>{participants.map((participant) => <p key={participant.registrationId}>{participant.registrationId} · {participant.fullName}{participant.section ? ` · ${participant.section}` : ''}</p>)}</div>}</section>}</main>;
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Tournament settings"
+        title={`Edit ${state.tournament.name}`}
+        subtitle="Round count becomes locked once Round 1 opens."
+        breadcrumbs={[
+          { to: '/admin', label: 'Overview & Tournaments' },
+          { to: `/admin/tournaments/${id}/manage`, label: state.tournament.name },
+          { label: 'Edit Settings' }
+        ]}
+      />
+      <section className="panel">
+        <InlineAlert tone="error" message={error} onDismiss={() => setError('')} />
+        <form className="form-stack" onSubmit={submit}>
+          <TournamentFields values={state.tournament} />
+          <div>
+            <button className="btn btn-primary" disabled={busy}>
+              {busy ? 'Saving…' : 'Save Changes'} <ArrowRight size={15} />
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
 }
 
 export function OrganizerTournamentManagement() {
-  const { id } = useParams(); const [state, setState] = useState({ loading: true });
-  useEffect(() => { let active = true; api.get(`/organizer/tournaments/${id}`).then((data) => active && setState({ loading: false, tournament: data.tournament })).catch((error) => active && setState({ loading: false, error: error.message })); return () => { active = false; }; }, [id]);
-  if (state.loading) return <main className="content-page" role="status">Loading tournament management…</main>;
-  if (state.error) return <main className="content-page"><Toast message={state.error} /></main>;
+  const { user } = useAuth();
+  const { id } = useParams();
+  const [state, setState] = useState({ loading: true });
+  const [section, setSection] = useState('overview');
+
+  useEffect(() => {
+    if (user?.role !== 'ORGANIZER') return undefined;
+    let active = true;
+    api.get(`/organizer/tournaments/${id}`)
+      .then((data) => active && setState({ loading: false, tournament: data.tournament }))
+      .catch((error) => active && setState({ loading: false, error: error.message }));
+    return () => { active = false; };
+  }, [id, user?.role]);
+
+  if (user?.role !== 'ORGANIZER') return <Navigate to="/" replace />;
+  if (state.loading) return <LoadingState message="Loading tournament workspace…" />;
+  if (state.error) return <InlineAlert tone="error" message={state.error} />;
+
   const t = state.tournament;
-  return <main className="content-page"><NavLink className="text-link" to="/admin">← All tournaments</NavLink><div className="dashboard-heading-row"><Heading eyebrow="Tournament management" title={t.name}><p>{dateText(t.startsAt)}{t.endsAt && ` – ${dateText(t.endsAt)}`} · {t.venue}</p></Heading><NavLink className="button button-primary" to={`/admin/tournaments/${id}/edit`}>Edit tournament</NavLink></div><section className="profile-panel tournament-management-summary"><div className="card-topline"><span className={t.published ? 'published-label' : 'unpublished-label'}>{t.published ? 'Published' : 'Unpublished'}</span><span className="eyebrow">Tournament #{t.id}</span></div><div className="card-meta"><span>{t.format?.replaceAll('_', ' ') || 'Format not set'}</span>{hasValue(t.totalRounds) && <span>{t.totalRounds} rounds</span>}{hasValue(t.entryFee) && <span>Entry fee: {t.entryFee}</span>}</div></section><OrganizerRegistrations initialTournamentId={id} embedded /></main>;
+  const workspaceTabs = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'registrations', label: 'Registrations & Participants' },
+    { id: 'staff', label: 'Staff' },
+    { id: 'rounds', label: 'Rounds & Scoring' },
+    { id: 'standings', label: 'Standings' },
+    { id: 'publication', label: 'Final Publication' },
+    { id: 'announcements', label: 'Announcements' },
+    { id: 'coordination', label: 'Queries & Coordination' },
+    { id: 'audit', label: 'Audit Logs' }
+  ];
+
+  const isOpsTab = ['rounds', 'standings', 'publication', 'announcements', 'coordination', 'audit'].includes(section);
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow={`Tournament #${t.id}`}
+        title={t.name}
+        subtitle={`${dateText(t.startsAt)} IST · ${t.venue}`}
+        breadcrumbs={[
+          { to: '/admin', label: 'Overview & Tournaments' },
+          { label: t.name }
+        ]}
+        actions={(
+          <>
+            <StatusBadge tone={t.cancelled ? 'danger' : t.published ? 'success' : 'warning'}>
+              {t.cancelled ? 'Cancelled' : t.published ? 'Published' : 'Draft'}
+            </StatusBadge>
+            <NavLink className="btn btn-secondary" to={`/admin/tournaments/${id}/edit`}>Edit Settings</NavLink>
+            <NavLink className="btn btn-quiet" to={`/tournaments/${id}`}>Public View</NavLink>
+          </>
+        )}
+      />
+
+      {t.cancelled && (
+        <InlineAlert
+          tone="error"
+          message={`Tournament Cancelled${t.cancellationReason ? `: ${t.cancellationReason}` : '.'}`}
+        />
+      )}
+
+      <SectionTabs tabs={workspaceTabs} activeTab={section} onChange={setSection} label="Tournament workspace sections" idPrefix="org-workspace" />
+
+      <div
+        role="tabpanel"
+        id={getTabA11yIds('org-workspace', section).panelId}
+        aria-labelledby={getTabA11yIds('org-workspace', section).tabId}
+      >
+        {section === 'overview' && (
+          <div className="form-stack">
+            <MetricGrid
+              items={[
+                { label: 'Total Rounds', value: t.totalRounds || 'Not set', note: t.roundsLocked ? 'Locked' : 'Editable before R1' },
+                { label: 'Standings Status', value: t.standingsStatus || 'LIVE' },
+                { label: 'Max Capacity', value: t.maxParticipants || 'Unlimited' },
+                { label: 'Entry Fee', value: t.entryFee ?? 'Free' }
+              ]}
+            />
+            <InfoSection title="Tournament Configuration Summary">
+              <Fact label="Start date" value={dateText(t.startsAt)} />
+              <Fact label="End date" value={dateText(t.endsAt)} />
+              <Fact label="Registration deadline" value={dateText(t.registrationClosesAt)} />
+              <Fact label="Format" value={t.format?.replaceAll('_', ' ')} />
+              <Fact label="Type" value={t.tournamentType} />
+              <Fact label="Age categories" value={t.ageCategories} />
+              <Fact label="Sections" value={t.sections} />
+            </InfoSection>
+            <section className="panel">
+              <div className="panel-header"><h2>Quick Navigation</h2></div>
+              <div className="list-card-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => setSection('registrations')}>Review Registrations</button>
+                <button type="button" className="btn btn-secondary" onClick={() => setSection('staff')}>Manage Staff</button>
+                <button type="button" className="btn btn-secondary" onClick={() => setSection('rounds')}>Manage Rounds &amp; Scores</button>
+                <button type="button" className="btn btn-primary" onClick={() => setSection('publication')}>Tie-Breaks &amp; Final Publication</button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {section === 'registrations' && <OrganizerRegistrationsWorkflow initialTournamentId={id} embedded />}
+        {section === 'staff' && <OrganizerStaffAppointments tournamentId={id} />}
+        {isOpsTab && <TournamentOperationsWorkspace tournamentId={id} activeSection={section} onSectionChange={setSection} />}
+      </div>
+    </div>
+  );
 }
 
-export function About() { return <main className="content-page"><Heading eyebrow="Our community" title="About Gambit Guild"><p>A home for players, parents, Chief Arbitors, and organizers who share a love of chess.</p></Heading><section className="profile-panel about-panel"><h2>Make every move matter.</h2><p>Gambit Guild brings tournament information and the chess community together. Explore upcoming events, read tournament brochures, and prepare for your next challenge.</p><NavLink className="button button-primary" to="/tournaments">Explore tournaments <ArrowRight size={17} /></NavLink></section></main>; }
+export function MyRegistrations() {
+  const { user } = useAuth();
+  const [state, setState] = useState({ loading: true, registrations: [], error: '' });
+  const [lifecycleFilter, setLifecycleFilter] = useState('active');
+
+  useEffect(() => {
+    let active = true;
+    api.get('/my/registrations')
+      .then((data) => active && setState({ loading: false, registrations: data.registrations || [], error: '' }))
+      .catch((error) => active && setState({ loading: false, registrations: [], error: error.message }));
+    return () => { active = false; };
+  }, []);
+
+  if (!user || !PARTICIPANT_ROLES.has(user.role)) return <Navigate to="/" replace />;
+
+  const activeItems = state.registrations.filter((item) => classifyPlayerRegistrationLifecycle(item) === 'active');
+  const pastItems = state.registrations.filter((item) => classifyPlayerRegistrationLifecycle(item) === 'past');
+  const visibleItems = lifecycleFilter === 'active' ? activeItems : lifecycleFilter === 'past' ? pastItems : state.registrations;
+  const tabA11y = getTabA11yIds('my-tournaments', lifecycleFilter);
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Participation"
+        title="My Registrations"
+        subtitle="Track active registrations, past tournaments, clarification requests, and manual payment status."
+      />
+      <InlineAlert tone="error" message={state.error} />
+      {state.loading ? (
+        <LoadingState message="Loading your registrations…" />
+      ) : !state.registrations.length ? (
+        <EmptyState
+          title="No tournament registrations yet"
+          description="Browse published upcoming tournaments to register."
+          action={<NavLink className="btn btn-primary" to="/tournaments">Browse Tournaments</NavLink>}
+        />
+      ) : (
+        <>
+          <SectionTabs
+            activeTab={lifecycleFilter}
+            onChange={setLifecycleFilter}
+            label="My tournaments lifecycle filter"
+            idPrefix="my-tournaments"
+            tabs={[
+              { id: 'active', label: 'Active Tournaments', count: activeItems.length },
+              { id: 'past', label: 'Past Tournaments', count: pastItems.length },
+              { id: 'all', label: 'All', count: state.registrations.length }
+            ]}
+          />
+          <div role="tabpanel" id={tabA11y.panelId} aria-labelledby={tabA11y.tabId}>
+            {!visibleItems.length ? (
+              <EmptyState
+                title={`No ${lifecycleFilter === 'active' ? 'active' : 'past'} tournaments`}
+                description={lifecycleFilter === 'active' ? 'Browse upcoming published tournaments to register.' : 'Completed, cancelled, withdrawn, or rejected registrations appear here.'}
+              />
+            ) : (
+              <div className="list-stack">
+                {visibleItems.map((item) => (
+                  <article className="list-card" key={item.id}>
+                    <div className="list-card-main">
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <StatusBadge tone={registrationStatusTone(item.status)}>{registrationStatusLabel(item.status)}</StatusBadge>
+                        {item.tournamentCancelled && <StatusBadge tone="danger">Tournament Cancelled</StatusBadge>}
+                        <span className="eyebrow">Registration #{item.id}</span>
+                      </div>
+                      <h3>{item.tournamentName || `Tournament #${item.tournamentId}`}</h3>
+                      <p>{item.fullName} · Payment: {item.paymentStatus?.replaceAll('_', ' ')} · Submitted {dateText(item.createdAt)}</p>
+                      {item.tournamentCancellationReason && (
+                        <InlineAlert tone="error" message={`Cancellation notice: ${item.tournamentCancellationReason}`} />
+                      )}
+                      {item.reviewReason && <InlineAlert tone="warning" message={item.reviewReason} />}
+                    </div>
+                    <NavLink className="btn btn-secondary btn-sm" to={`/my-registrations/${item.id}`}>
+                      View Details <ArrowRight size={14} />
+                    </NavLink>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function MyRegistrationDetails() {
+  const { user } = useAuth();
+  const { id } = useParams();
+  const [state, setState] = useState({ loading: true });
+  const [busy, setBusy] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawError, setWithdrawError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
+
+  const load = () => {
+    api.get(`/my/registrations/${id}`).then(async (data) => {
+      const registration = data.registration;
+      let tournament = null;
+      if (registration?.tournamentId) {
+        try {
+          tournament = (await api.get(`/tournaments/${registration.tournamentId}`)).tournament || null;
+        } catch {
+          tournament = null;
+        }
+      }
+      setState({ loading: false, registration, tournament });
+    }).catch((error) => setState({ loading: false, error: error.message }));
+  };
+
+  useEffect(() => {
+    let active = true;
+    api.get(`/my/registrations/${id}`).then(async (data) => {
+      const registration = data.registration;
+      let tournament = null;
+      if (registration?.tournamentId) {
+        try {
+          tournament = (await api.get(`/tournaments/${registration.tournamentId}`)).tournament || null;
+        } catch {
+          tournament = null;
+        }
+      }
+      if (active) setState({ loading: false, registration, tournament });
+    }).catch((error) => active && setState({ loading: false, error: error.message }));
+    return () => { active = false; };
+  }, [id]);
+
+  if (!user || !PARTICIPANT_ROLES.has(user.role)) return <Navigate to="/" replace />;
+  if (state.loading) return <LoadingState message="Loading registration…" />;
+  if (state.error) return <InlineAlert tone="error" message={state.error} />;
+
+  const r = state.registration;
+  const deadlinePassed = isPastRegistrationDeadline(state.tournament);
+
+  const withdraw = async () => {
+    if (busy) return;
+    setBusy(true);
+    setWithdrawError('');
+    setActionError('');
+    setActionMsg('');
+    try {
+      const res = await api.post(`/my/registrations/${r.id}/withdraw`, {});
+      setWithdrawOpen(false);
+      setActionMsg(res.message || 'Participant withdrawn.');
+      load();
+    } catch (err) {
+      setWithdrawError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow={`Registration #${r.id}`}
+        title={r.tournamentName || `Registration #${r.id}`}
+        subtitle={`Submitted ${dateText(r.createdAt)}`}
+        breadcrumbs={[
+          { to: '/my-registrations', label: 'My Registrations' },
+          { label: `#${r.id}` }
+        ]}
+        actions={<StatusBadge tone={registrationStatusTone(r.status)}>{registrationStatusLabel(r.status)}</StatusBadge>}
+      />
+
+      <InlineAlert tone="error" message={actionError} onDismiss={() => setActionError('')} />
+      <InlineAlert tone="success" message={actionMsg} onDismiss={() => setActionMsg('')} />
+
+      <section className="panel">
+        {r.reviewReason && <InlineAlert tone="warning" message={`Organizer review message: ${r.reviewReason}`} />}
+        <dl className="facts-grid">
+          <Fact label="Payment status" value={r.paymentStatus?.replaceAll('_', ' ')} />
+          <Fact label="Payment review reason" value={r.paymentReviewReason} />
+          <Fact label="Full name" value={r.fullName} />
+          <Fact label="Date of birth" value={toDateInputValue(r.dob) || r.dob} />
+          <Fact label="Age at tournament" value={r.ageAtTournament} />
+          <Fact label="Mobile" value={r.mobile} />
+          <Fact label="Section" value={r.selectedSection} />
+          <Fact label="Age category" value={r.ageCategory} />
+          <Fact label="Amount paid" value={r.amountPaid} />
+          <Fact label="UPI transaction ID" value={r.upiTransactionId} />
+          <Fact label="Address" value={r.address} />
+        </dl>
+
+        {r.documents?.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <strong style={{ fontSize: 12 }}>Submitted documents</strong>
+            <div className="list-card-actions" style={{ marginTop: 6 }}>
+              {r.documents.map((doc) => (
+                <StatusBadge key={doc.id} tone="neutral" dot={false}>{doc.name} · {doc.kind}</StatusBadge>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="list-card-actions" style={{ marginTop: 16 }}>
+          {r.status === 'VERIFIED' && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={() => { setWithdrawError(''); setWithdrawOpen(true); }}
+            >
+              Withdraw from Tournament
+            </button>
+          )}
+          {r.status === 'CLARIFICATION_REQUESTED' && (
+            deadlinePassed ? (
+              <InlineAlert tone="error" message="The registration deadline has passed. Clarification can no longer be resubmitted." />
+            ) : (
+              <NavLink className="btn btn-primary" to={`/my-registrations/${r.id}/resubmit`}>
+                Edit and Resubmit <ArrowRight size={15} />
+              </NavLink>
+            )
+          )}
+        </div>
+      </section>
+
+      <ConfirmModal
+        open={withdrawOpen}
+        title="Withdraw from tournament"
+        description={buildWithdrawalConfirmationMessage(r.tournamentName)}
+        confirmLabel="Confirm Withdrawal"
+        confirmTone="danger"
+        busy={busy}
+        error={withdrawError}
+        onCancel={() => { if (!busy) setWithdrawOpen(false); }}
+        onConfirm={withdraw}
+      />
+    </div>
+  );
+}
+
+export function RegistrationResubmit() {
+  const { user } = useAuth();
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const [state, setState] = useState({ loading: true });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [review, setReview] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    api.get(`/my/registrations/${id}`).then(async (data) => {
+      const registration = data.registration;
+      let tournament = null;
+      if (registration?.tournamentId) {
+        try {
+          tournament = (await api.get(`/tournaments/${registration.tournamentId}`)).tournament || null;
+        } catch {
+          tournament = null;
+        }
+      }
+      if (active) setState({ loading: false, registration, tournament });
+    }).catch((err) => active && setState({ loading: false, error: err.message }));
+    return () => { active = false; };
+  }, [id]);
+
+  if (!user || !PARTICIPANT_ROLES.has(user.role)) return <Navigate to="/" replace />;
+  if (state.loading) return <LoadingState message="Loading clarification form…" />;
+  if (state.error) return <InlineAlert tone="error" message={state.error} />;
+
+  const r = state.registration;
+  const t = state.tournament;
+  if (r.status !== 'CLARIFICATION_REQUESTED') {
+    return <InlineAlert tone="error" message="Only registrations requesting clarification can be corrected and resubmitted." />;
+  }
+  if (isPastRegistrationDeadline(t)) {
+    return (
+      <div>
+        <NavLink className="text-link" to={`/my-registrations/${id}`}>← Back to registration details</NavLink>
+        <InlineAlert tone="error" message="The registration deadline has passed. Clarification can no longer be resubmitted." />
+      </div>
+    );
+  }
+
+  const existingKinds = new Set((r.documents || []).map((doc) => doc.kind));
+  const paymentRequired = Boolean(r.paymentRequired || Number(t?.entryFee || 0) > 0);
+  const aadhaarRequired = (t?.requireAadhaar !== false) && !existingKinds.has('AADHAAR');
+  const stateIdRequired = (t?.requireStateAssociationId === true) && !existingKinds.has('STATE_ASSOCIATION_ID');
+  const paymentScreenshotRequired = paymentRequired && !existingKinds.has('PAYMENT_SCREENSHOT');
+
+  const submit = async (event, confirm = false) => {
+    if (!confirm) {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      setReview(Object.fromEntries(form.entries()));
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const form = event;
+      const documents = [];
+      for (const [field, kind] of [['aadhaarDocument', 'AADHAAR'], ['paymentScreenshot', 'PAYMENT_SCREENSHOT'], ['stateAssociationDocument', 'STATE_ASSOCIATION_ID']]) {
+        const file = form[field];
+        if (file?.size) documents.push(await encodeFile(file, kind));
+      }
+      const payload = {};
+      for (const key of ['fullName', 'dob', 'fideId', 'gender', 'stateFederation', 'address', 'rapidRating', 'blitzRating', 'standardRating', 'mobile', 'alternativeMobile', 'amountPaid', 'upiTransactionId', 'senderUpiVpa', 'refundDetails', 'selectedSection', 'ageCategory']) {
+        payload[key] = form[key] || '';
+      }
+      payload.documents = documents;
+      await api.post(`/my/registrations/${id}/resubmit`, payload);
+      navigate('/my-registrations');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const values = {
+    fullName: r.fullName,
+    dob: toDateInputValue(r.dob),
+    fideId: r.fideId,
+    gender: r.gender,
+    stateFederation: r.stateFederation,
+    address: r.address,
+    rapidRating: r.rapidRating,
+    blitzRating: r.blitzRating,
+    standardRating: r.standardRating,
+    mobile: r.mobile,
+    alternativeMobile: r.alternativeMobile,
+    amountPaid: r.amountPaid,
+    upiTransactionId: r.upiTransactionId,
+    senderUpiVpa: r.senderUpiVpa,
+    refundDetails: r.refundDetails,
+    selectedSection: r.selectedSection,
+    ageCategory: r.ageCategory
+  };
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Correct and resubmit"
+        title={r.tournamentName}
+        subtitle="Update requested details and resubmit before the original registration deadline. Your registration ID and history are preserved."
+        breadcrumbs={[
+          { to: '/my-registrations', label: 'My Registrations' },
+          { to: `/my-registrations/${id}`, label: `#${id}` },
+          { label: 'Resubmit' }
+        ]}
+      />
+      <InlineAlert tone="error" message={error} onDismiss={() => setError('')} />
+
+      {review ? (
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>Review Before Submitting</h2>
+              <p>Confirm the corrected values below. Registration #{id} will remain unchanged.</p>
+            </div>
+          </div>
+          <dl className="facts-grid">
+            <Fact label="Full name" value={review.fullName} />
+            <Fact label="Date of birth" value={review.dob} />
+            <Fact label="Address" value={review.address} />
+            <Fact label="Mobile" value={review.mobile} />
+            <Fact label="Age category" value={review.ageCategory} />
+            <Fact label="Section" value={review.selectedSection} />
+            <Fact label="Amount paid" value={review.amountPaid} />
+            <Fact label="UPI transaction ID" value={review.upiTransactionId} />
+          </dl>
+          <div className="list-card-actions" style={{ marginTop: 16 }}>
+            <button type="button" className="btn btn-quiet" onClick={() => setReview(null)}>Back to edit</button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => submit(review, true)}>
+              {busy ? 'Submitting…' : 'Confirm and Resubmit'} <ArrowRight size={15} />
+            </button>
+          </div>
+        </section>
+      ) : (
+        <section className="panel">
+          <form className="form-stack" onSubmit={submit}>
+            <div className="form-grid">
+              <Field label="Full name" name="fullName" required defaultValue={values.fullName} />
+              <Field label="Date of birth" name="dob" type="date" max={new Date().toLocaleDateString('en-CA')} required defaultValue={values.dob} />
+              <Field label="FIDE ID" name="fideId" defaultValue={values.fideId} />
+              <Field label="Gender" name="gender" defaultValue={values.gender} />
+              <Field label="State / federation" name="stateFederation" defaultValue={values.stateFederation} />
+              <Field label="Mobile" name="mobile" required defaultValue={values.mobile} />
+              <Field label="Alternative mobile" name="alternativeMobile" defaultValue={values.alternativeMobile} />
+              <label className="field full-width"><span>Address *</span><textarea name="address" required defaultValue={values.address} /></label>
+              <Field label="Rapid rating" name="rapidRating" type="number" defaultValue={values.rapidRating} />
+              <Field label="Blitz rating" name="blitzRating" type="number" defaultValue={values.blitzRating} />
+              <Field label="Standard rating" name="standardRating" type="number" defaultValue={values.standardRating} />
+              <Field label="Amount paid" name="amountPaid" type="number" min="0" step="0.01" required={paymentRequired} defaultValue={values.amountPaid} />
+              <Field label="UPI transaction ID" name="upiTransactionId" required={paymentRequired} defaultValue={values.upiTransactionId} />
+              <Field label="Sender UPI VPA" name="senderUpiVpa" defaultValue={values.senderUpiVpa} />
+              <Field label="Refund details" name="refundDetails" defaultValue={values.refundDetails} />
+              {t?.sections?.length ? (
+                <label className="field">
+                  <span>Section *</span>
+                  <select name="selectedSection" required defaultValue={values.selectedSection || ''}>
+                    <option value="">Select section</option>
+                    {t.sections.map((item) => <option key={item} value={item}>{item}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <Field label="Section" name="selectedSection" defaultValue={values.selectedSection} />
+              )}
+              {t?.ageCategories?.length ? (
+                <label className="field">
+                  <span>Age category *</span>
+                  <select name="ageCategory" required defaultValue={values.ageCategory || ''}>
+                    <option value="">Select category</option>
+                    {t.ageCategories.map((item) => <option key={item} value={item}>{item}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <Field label="Age category" name="ageCategory" defaultValue={values.ageCategory} />
+              )}
+              <div className="full-width helper-text">
+                Documents already on file remain attached unless you upload a replacement.
+              </div>
+              <Field
+                label={aadhaarRequired ? 'Aadhaar / identity document' : existingKinds.has('AADHAAR') ? 'Aadhaar / identity document (on file — replace if needed)' : 'Aadhaar / identity document (optional)'}
+                name="aadhaarDocument"
+                type="file"
+                accept="image/jpeg,image/png,application/pdf"
+                required={aadhaarRequired}
+              />
+              <Field label={paymentScreenshotRequired ? 'Payment screenshot' : existingKinds.has('PAYMENT_SCREENSHOT') ? 'Payment screenshot (on file — replace if needed)' : 'Payment screenshot (optional)'} name="paymentScreenshot" accept="image/jpeg,image/png,application/pdf" type="file" required={paymentScreenshotRequired} />
+              <Field
+                label={stateIdRequired ? 'State association ID' : existingKinds.has('STATE_ASSOCIATION_ID') ? 'State association ID (on file — replace if needed)' : 'State association ID (optional)'}
+                name="stateAssociationDocument"
+                type="file"
+                accept="image/jpeg,image/png,application/pdf"
+                required={stateIdRequired}
+              />
+            </div>
+            <div>
+              <button className="btn btn-primary">Review Corrected Submission <ArrowRight size={15} /></button>
+            </div>
+          </form>
+        </section>
+      )}
+    </div>
+  );
+}
+
+export function OrganizerRegistrations(props) {
+  const { user } = useAuth();
+  if (user?.role !== 'ORGANIZER') return <Navigate to="/" replace />;
+  return <OrganizerRegistrationsWorkflow {...props} />;
+}
+
+export function About() {
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Our community"
+        title="About Gambit Guild"
+        subtitle="A structured home for players, parents, Arbiters, Chief Arbiters, and organizers."
+      />
+      <section className="panel">
+        <h2>Tournament administration with clarity</h2>
+        <p className="muted">
+          Gambit Guild unifies tournament setup, manual registration verification, Parent–Child monitoring,
+          tournament-scoped staff appointments, individual round-wise scoring, manual tie-breaks, and immutable official standings.
+        </p>
+        <div style={{ marginTop: 14 }}>
+          <NavLink className="btn btn-primary" to="/tournaments">
+            Explore Tournaments <ArrowRight size={15} />
+          </NavLink>
+        </div>
+      </section>
+    </div>
+  );
+}

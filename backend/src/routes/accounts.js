@@ -54,6 +54,8 @@ export function createAccountRouter({
   accounts,
   jwtSecret,
   sendMail,
+  phase4 = null,
+  notifications = null,
   clientUrl = 'http://localhost:5173',
   passwords = bcrypt,
   now = () => new Date(),
@@ -232,6 +234,96 @@ export function createAccountRouter({
     }
     await accounts.updateUserPassword(req.user.id, await passwords.hash(password, 12));
     res.json({ message: 'Password updated successfully.' });
+  }));
+
+  router.post('/auth/change-email/request', limits.resendVerification, auth, asyncRoute(async (req, res) => {
+    const newEmail = cleanEmail(req.body.newEmail);
+    const currentPassword = String(req.body.currentPassword || '');
+    if (!isValidEmail(newEmail)) {
+      return res.status(400).json({ error: 'Enter a valid email address.' });
+    }
+    if (newEmail === req.user.email) {
+      return res.status(400).json({ error: 'Enter a different email address than your current email.' });
+    }
+    const passwordHash = await accounts.findUserPasswordHash(req.user.id);
+    if (!passwordHash || !(await passwords.compare(currentPassword, passwordHash))) {
+      return res.status(400).json({ error: 'Current password is incorrect.' });
+    }
+    if (await accounts.findUserByEmail(newEmail)) {
+      return res.status(409).json({ error: 'Email already registered.' });
+    }
+    const existing = typeof accounts.findUserForEmailChange === 'function'
+      ? await accounts.findUserForEmailChange(req.user.id)
+      : null;
+    const timestamp = now();
+    if (existing?.lastEmailChangeSentAt && timestamp.getTime() - new Date(existing.lastEmailChangeSentAt).getTime() < 60 * 1000) {
+      return res.status(429).json({ error: 'Please wait a minute before requesting another code.' });
+    }
+    const code = String(crypto.randomInt(100000, 1000000));
+    await accounts.requestEmailChange(req.user.id, {
+      newEmail,
+      codeHash: hashToken(code),
+      expiresAt: expiry(15),
+      sentAt: timestamp
+    });
+    await sendMail({
+      to: newEmail,
+      subject: 'Verify your new Gambit Guild email address',
+      text: `Your email change verification code is ${code}. It expires in 15 minutes.`,
+      html: `<p>Your Gambit Guild email verification code is <strong>${code}</strong>.</p><p>It expires in 15 minutes.</p>`
+    });
+    res.status(202).json({ message: 'Verification code sent to your new email address.', pendingEmail: newEmail });
+  }));
+
+  router.post('/auth/change-email/confirm', limits.verifyEmail, auth, asyncRoute(async (req, res) => {
+    const code = String(req.body.code || '').trim();
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Invalid or expired verification code.' });
+    }
+    let result;
+    try {
+      result = await accounts.confirmEmailChange(req.user.id, hashToken(code), async (user, session) => {
+        if (user.role === ACCOUNT_ROLES.PLAYER && phase4?.requireReverificationForChild) {
+          return phase4.requireReverificationForChild(user._id, { session });
+        }
+        return [];
+      });
+    } catch (error) {
+      if (error?.code === 'DUPLICATE_EMAIL') {
+        return res.status(409).json({ error: 'Email already registered.' });
+      }
+      throw error;
+    }
+    if (result?.duplicate) return res.status(409).json({ error: 'Email already registered.' });
+    if (!result?.ok) {
+      if (typeof accounts.incrementEmailChangeAttempts === 'function') {
+        await accounts.incrementEmailChangeAttempts(req.user.id);
+      }
+      return res.status(400).json({ error: 'Invalid or expired verification code.' });
+    }
+    const affectedLinks = result.affectedLinks || [];
+    if (notifications && affectedLinks.length) {
+      for (const rel of affectedLinks) {
+        await notifications.createNotification({
+          recipientId: rel.parentId,
+          senderId: req.user.id,
+          type: 'PARENT_LINK_REVERIFICATION_REQUIRED',
+          title: 'Parent–Child link requires re-verification',
+          message: `${result.user.name} changed their email address. Access is paused until the child re-approves the link.`,
+          relatedEntityType: 'relationship',
+          relatedEntityId: rel._id,
+          eventKey: `rel-reverify:${rel._id}:${result.user.email}`
+        }).catch(() => {});
+      }
+    }
+    res.json({
+      message: affectedLinks.length
+        ? 'Email updated. Active Parent–Child links now require re-verification.'
+        : 'Email address updated successfully.',
+      token: signUser(result.user),
+      user: publicUser(result.user),
+      reverifiedRelationshipCount: affectedLinks.length
+    });
   }));
 
   router.get('/user/profile', auth, (req, res) => res.json({ user: publicUser(req.user) }));

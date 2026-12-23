@@ -44,7 +44,12 @@ export function validateRegistrationInput(body, tournament) {
   }};
 }
 
-export function validateRegistrationDocuments(documents, { paymentRequired }) {
+export function validateRegistrationDocuments(documents, {
+  paymentRequired,
+  requireAadhaar = true,
+  requireStateAssociationId = false,
+  existingDocumentKinds = []
+} = {}) {
   if (!Array.isArray(documents) || documents.length > 3) return { error: 'Upload no more than three registration documents.' };
   const seen = new Set(); let total = 0; const files = [];
   for (const document of documents) {
@@ -58,8 +63,10 @@ export function validateRegistrationDocuments(documents, { paymentRequired }) {
     seen.add(document.kind); total += content.length; files.push({ kind: document.kind, name: document.name, mimeType: document.mimeType, size: content.length, content });
   }
   if (total > MAX_TOTAL_DOCUMENT_SIZE) return { error: 'Registration documents exceed the 5 MB total limit.' };
-  if (!seen.has('AADHAAR')) return { error: 'An identity document is required.' };
-  if (paymentRequired && !seen.has('PAYMENT_SCREENSHOT')) return { error: 'Payment evidence is required for this tournament.' };
+  const satisfied = new Set([...existingDocumentKinds, ...seen]);
+  if (requireAadhaar && !satisfied.has('AADHAAR')) return { error: 'An identity document is required.' };
+  if (requireStateAssociationId && !satisfied.has('STATE_ASSOCIATION_ID')) return { error: 'A State Chess Association ID document is required for this tournament.' };
+  if (paymentRequired && !satisfied.has('PAYMENT_SCREENSHOT')) return { error: 'Payment evidence is required for this tournament.' };
   return { files };
 }
 

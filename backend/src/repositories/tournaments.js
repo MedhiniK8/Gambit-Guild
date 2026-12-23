@@ -1,5 +1,6 @@
 import { getMongoClient, getMongoDatabase } from '../mongoClient.js';
 import { generateId } from '../idGenerator.js';
+import { normalizeAllowedScores } from '../tournamentValidation.js';
 
 export function createTournamentsRepository({
   getDatabase = getMongoDatabase,
@@ -46,6 +47,13 @@ export function createTournamentsRepository({
       createdAt: timestamp,
       published: false,
       roundsLocked: false,
+      cancelled: false,
+      cancelledAt: null,
+      cancelledBy: null,
+      cancellationReason: null,
+      requireAadhaar: tournament.requireAadhaar !== false,
+      requireStateAssociationId: tournament.requireStateAssociationId === true,
+      allowedScores: normalizeAllowedScores(tournament.allowedScores),
       ...Object.fromEntries(Object.entries(tournament).filter(([key]) => [
         'endsAt', 'tournamentType', 'ratingCategory', 'format', 'registrationOpensAt',
         'registrationClosesAt', 'maxParticipants', 'entryFee', 'upiPaymentInstructions',
@@ -91,6 +99,8 @@ export function createTournamentsRepository({
       ...tournament,
       published: document.published !== false,
       roundsLocked: document.roundsLocked === true,
+      standingsStatus: document.standingsStatus || 'LIVE',
+      publishedSnapshotVersion: document.publishedSnapshotVersion ?? null,
       assets: tournamentAssets.map((asset) => ({
         id: asset._id,
         kind: asset.kind,
@@ -115,7 +125,9 @@ export function createTournamentsRepository({
     return documents.map((document) => ({
       ...listTournamentById(document, now()),
       published: document.published !== false,
-      roundsLocked: document.roundsLocked === true
+      roundsLocked: document.roundsLocked === true,
+      standingsStatus: document.standingsStatus || 'LIVE',
+      publishedSnapshotVersion: document.publishedSnapshotVersion ?? null
     }));
   }
 
@@ -126,6 +138,27 @@ export function createTournamentsRepository({
 
   async function publishTournament(id) {
     return updateTournament(id, { published: true });
+  }
+
+  async function unpublishTournament(id) {
+    return updateTournament(id, { published: false });
+  }
+
+  async function cancelTournament(id, actorId, reason) {
+    const timestamp = now();
+    const cleanReason = String(reason || '').trim();
+    const result = await tournaments().updateOne(
+      { _id: id, cancelled: { $ne: true } },
+      {
+        $set: {
+          cancelled: true,
+          cancelledAt: timestamp,
+          cancelledBy: actorId,
+          cancellationReason: cleanReason
+        }
+      }
+    );
+    return result.matchedCount > 0;
   }
 
   async function replaceTournamentAssets(id, files) {
@@ -153,7 +186,7 @@ export function createTournamentsRepository({
     return asset;
   }
 
-  return { createTournament, listTournaments, getTournament, getAsset, findTournamentOwner, listAllTournaments, updateTournament, publishTournament, replaceTournamentAssets };
+  return { createTournament, listTournaments, getTournament, getAsset, findTournamentOwner, listAllTournaments, updateTournament, publishTournament, unpublishTournament, cancelTournament, replaceTournamentAssets };
 }
 
 function listTournamentById(document, timestamp) {
@@ -181,6 +214,12 @@ function listTournamentById(document, timestamp) {
     ageCategories: document.ageCategories,
     sections: document.sections,
     ratingEligibility: document.ratingEligibility,
+    requireAadhaar: document.requireAadhaar !== false,
+    requireStateAssociationId: document.requireStateAssociationId === true,
+    allowedScores: normalizeAllowedScores(document.allowedScores),
+    cancelled: document.cancelled === true,
+    cancelledAt: document.cancelledAt ? new Date(document.cancelledAt).toISOString().slice(0, 19) + 'Z' : null,
+    cancellationReason: document.cancellationReason || null,
     upcoming: document.startsAt >= timestamp
   };
 }

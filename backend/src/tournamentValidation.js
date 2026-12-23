@@ -37,6 +37,14 @@ export function validateAttachments(attachments = []) {
   return { files };
 }
 
+export const DEFAULT_ALLOWED_SCORES = Object.freeze([0, 0.5, 1]);
+
+export function normalizeAllowedScores(value) {
+  if (!Array.isArray(value) || !value.length) return [...DEFAULT_ALLOWED_SCORES];
+  const unique = [...new Set(value.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v >= 0 && v <= 10))];
+  return unique.length >= 2 ? unique.sort((a, b) => a - b) : [...DEFAULT_ALLOWED_SCORES];
+}
+
 export function validateTournamentInput(body, { partial = false } = {}) {
   const fields = ['name', 'venue', 'associations', 'description', 'prizePool'];
   const values = {};
@@ -99,6 +107,34 @@ export function validateTournamentInput(body, { partial = false } = {}) {
       if (!Array.isArray(body?.[key]) || body[key].some((item) => typeof item !== 'string' || item.trim().length > 100) || body[key].length > 30) return { error: `Invalid ${key}.` };
       values[key] = body[key].map((item) => item.trim());
     }
+  }
+  for (const key of ['requireAadhaar', 'requireStateAssociationId']) {
+    if (body?.[key] !== undefined) {
+      if (typeof body[key] === 'boolean') {
+        values[key] = body[key];
+      } else if (body[key] === 'true' || body[key] === 'false') {
+        values[key] = body[key] === 'true';
+      } else {
+        return { error: `Invalid ${key}.` };
+      }
+    }
+  }
+  if (body?.allowedScores !== undefined && body?.allowedScores !== '') {
+    const rawList = Array.isArray(body.allowedScores)
+      ? body.allowedScores
+      : String(body.allowedScores).split(',').map((item) => item.trim()).filter(Boolean);
+    if (!rawList.length || rawList.length > 6) {
+      return { error: 'allowedScores must contain between 2 and 6 numeric score values.' };
+    }
+    const parsed = rawList.map((item) => Number(item));
+    if (parsed.some((n) => !Number.isFinite(n) || n < 0 || n > 10)) {
+      return { error: 'allowedScores values must be numbers between 0 and 10.' };
+    }
+    const unique = [...new Set(parsed)].sort((a, b) => a - b);
+    if (unique.length < 2) {
+      return { error: 'allowedScores must contain at least 2 distinct score values.' };
+    }
+    values.allowedScores = unique;
   }
   return { values };
 }

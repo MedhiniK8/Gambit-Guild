@@ -41,6 +41,10 @@ export function createAccountsRepository({
       );
     },
 
+    listOrganizerIds() {
+      return users().find({ role: ACCOUNT_ROLES.ORGANIZER }, { projection: { _id: 1 } }).toArray().then((docs) => docs.map((d) => d._id));
+    },
+
     async upsertPendingRegistration(registration) {
       const id = await allocateId('pending_registrations');
       await pendingRegistrations().updateOne(
@@ -142,6 +146,111 @@ export function createAccountsRepository({
         { $set: { passwordHash, updatedAt: now() }, $inc: { tokenVersion: 1 } }
       );
       return result.matchedCount === 1;
+    },
+
+    async findUserForEmailChange(id) {
+      return users().findOne(
+        { _id: id },
+        {
+          projection: {
+            _id: 1,
+            name: 1,
+            email: 1,
+            role: 1,
+            emailVerifiedAt: 1,
+            tokenVersion: 1,
+            pendingEmail: 1,
+            pendingEmailCodeHash: 1,
+            pendingEmailExpiresAt: 1,
+            pendingEmailAttempts: 1,
+            lastEmailChangeSentAt: 1
+          }
+        }
+      );
+    },
+
+    async requestEmailChange(id, { newEmail, codeHash, expiresAt, sentAt }) {
+      const result = await users().updateOne(
+        { _id: id },
+        {
+          $set: {
+            pendingEmail: newEmail,
+            pendingEmailCodeHash: codeHash,
+            pendingEmailExpiresAt: expiresAt,
+            pendingEmailAttempts: 0,
+            lastEmailChangeSentAt: sentAt,
+            updatedAt: sentAt
+          }
+        }
+      );
+      return result.matchedCount === 1;
+    },
+
+    async incrementEmailChangeAttempts(id) {
+      await users().updateOne({ _id: id }, { $inc: { pendingEmailAttempts: 1 } });
+    },
+
+    async confirmEmailChange(id, codeHash, onConfirmInSession = null) {
+      const timestamp = now();
+      try {
+        return await withTransaction(async (session) => {
+          const user = await users().findOne(
+            {
+              _id: id,
+              pendingEmail: { $type: 'string' },
+              pendingEmailCodeHash: codeHash,
+              pendingEmailExpiresAt: { $gte: timestamp },
+              pendingEmailAttempts: { $lt: 5 }
+            },
+            { session }
+          );
+          if (!user) return { invalid: true };
+          const collision = await users().findOne(
+            { email: user.pendingEmail, _id: { $ne: id } },
+            { session, projection: { _id: 1 } }
+          );
+          if (collision) return { duplicate: true };
+          const nextVersion = (Number.isSafeInteger(user.tokenVersion) && user.tokenVersion >= 0 ? user.tokenVersion : 0) + 1;
+          const updated = await users().updateOne(
+            { _id: id, pendingEmailCodeHash: codeHash },
+            {
+              $set: {
+                email: user.pendingEmail,
+                emailVerifiedAt: timestamp,
+                tokenVersion: nextVersion,
+                updatedAt: timestamp
+              },
+              $unset: {
+                pendingEmail: '',
+                pendingEmailCodeHash: '',
+                pendingEmailExpiresAt: '',
+                pendingEmailAttempts: '',
+                lastEmailChangeSentAt: ''
+              }
+            },
+            { session }
+          );
+          if (updated.matchedCount !== 1) return { invalid: true };
+          const affectedLinks = typeof onConfirmInSession === 'function'
+            ? await onConfirmInSession(user, session)
+            : [];
+          return {
+            ok: true,
+            affectedLinks: affectedLinks || [],
+            user: {
+              _id: user._id,
+              id: user._id,
+              name: user.name,
+              email: user.pendingEmail,
+              role: user.role,
+              email_verified_at: timestamp,
+              tokenVersion: nextVersion
+            }
+          };
+        });
+      } catch (error) {
+        throw duplicateEmailError(error);
+      }
     },
 
     async issuePasswordReset(email, tokenHash, expiresAt) {

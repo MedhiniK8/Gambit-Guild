@@ -13,10 +13,30 @@ const expectedIndexes = [
   ['tournaments', { startsAt: 1 }, { name: 'idx_tournament_start' }],
   ['tournaments', { createdBy: 1 }, { name: 'idx_tournament_creator' }],
   ['tournament_assets', { tournamentId: 1, _id: 1 }, { name: 'idx_assets_tournament_order' }],
-  ['registrations', { tournamentId: 1, playerId: 1 }, { unique: true, name: 'uq_registration_active_player', partialFilterExpression: { status: { $in: ['PENDING', 'APPROVED'] } } }],
+  ['registrations', { tournamentId: 1, playerId: 1 }, { unique: true, name: 'uq_registration_tournament_player' }],
   ['registrations', { tournamentId: 1, status: 1 }, { name: 'idx_registration_tournament_status' }],
   ['registrations', { playerId: 1, createdAt: -1 }, { name: 'idx_registration_player_created' }],
-  ['registration_documents', { registrationId: 1, _id: 1 }, { name: 'idx_registration_documents' }]
+  ['registration_documents', { registrationId: 1, _id: 1 }, { name: 'idx_registration_documents' }],
+  ['parent_child_relationships', { parentId: 1, childId: 1, status: 1 }, { name: 'uq_parent_child_active_state', unique: true, partialFilterExpression: { status: { $in: ['PENDING', 'ACTIVE'] } } }],
+  ['parent_child_relationships', { parentId: 1, updatedAt: -1 }, { name: 'idx_parent_relationships' }],
+  ['parent_child_relationships', { childId: 1, updatedAt: -1 }, { name: 'idx_child_relationships' }],
+  ['staff_appointments', { tournamentId: 1, accountId: 1, status: 1 }, { name: 'uq_staff_active_account', unique: true, partialFilterExpression: { status: 'ACTIVE' } }],
+  ['staff_appointments', { accountId: 1, status: 1, appointedAt: -1 }, { name: 'idx_staff_account_status' }],
+  ['rounds', { tournamentId: 1, roundNumber: 1 }, { unique: true, name: 'uq_round_tournament_number' }],
+  ['round_scores', { tournamentId: 1, participantId: 1, roundNumber: 1 }, { unique: true, name: 'uq_round_score_participant_round' }],
+  ['round_scores', { tournamentId: 1, roundNumber: 1 }, { name: 'idx_round_scores_round' }],
+  ['standings_snapshots', { tournamentId: 1, version: 1 }, { unique: true, name: 'uq_standings_snapshot_version' }],
+  ['standings_snapshots', { tournamentId: 1, publishedAt: -1 }, { name: 'idx_standings_published' }],
+  ['notifications', { recipientId: 1, isRead: 1, createdAt: -1 }, { name: 'idx_notifications_recipient_read' }],
+  ['notifications', { recipientId: 1, eventKey: 1 }, { unique: true, name: 'uq_notification_recipient_event', partialFilterExpression: { eventKey: { $type: 'string' } } }],
+  ['announcements', { tournamentId: 1, createdAt: -1 }, { name: 'idx_announcements_tournament' }],
+  ['queries', { tournamentId: 1, playerId: 1, createdAt: -1 }, { name: 'idx_queries_tournament_player' }],
+  ['audit_logs', { tournamentId: 1, timestamp: -1 }, { name: 'idx_audit_tournament_time' }],
+  ['audit_logs', { tournamentId: 1, actionType: 1, timestamp: -1 }, { name: 'idx_audit_tournament_action' }],
+  ['retention_jobs', { tournamentId: 1 }, { unique: true, name: 'uq_retention_tournament' }],
+  ['retention_jobs', { status: 1, updatedAt: -1 }, { name: 'idx_retention_status' }],
+  ['staff_requests', { tournamentId: 1, accountId: 1, kind: 1, status: 1 }, { name: 'uq_staff_request_pending', unique: true, partialFilterExpression: { status: 'PENDING' } }],
+  ['staff_requests', { accountId: 1, status: 1, createdAt: -1 }, { name: 'idx_staff_requests_account' }]
 ];
 
 function createDatabase({ failIndex } = {}) {
@@ -39,7 +59,12 @@ function createDatabase({ failIndex } = {}) {
       return {
         async createIndex(key, options) {
           indexCreations.push([name, key, options]);
-          if (options.name === failIndex) throw new Error('driver error with private connection data');
+          if (options.name === failIndex) {
+            const error = new Error('duplicate key in registrations');
+            error.code = 11000;
+            error.codeName = 'DuplicateKey';
+            throw error;
+          }
           return options.name;
         },
         async updateMany(filter, update) {
@@ -80,7 +105,18 @@ test('creates all application collections and the expected indexes through the m
     'tournaments',
     'tournament_assets',
     'registrations',
-    'registration_documents'
+    'registration_documents',
+    'parent_child_relationships',
+    'staff_appointments',
+    'rounds',
+    'round_scores',
+    'standings_snapshots',
+    'notifications',
+    'announcements',
+    'queries',
+    'audit_logs',
+    'retention_jobs',
+    'staff_requests'
   ]);
   assert.deepEqual(indexCreations, expectedIndexes);
   assert.deepEqual(roleMigrations, [
@@ -116,7 +152,18 @@ test('treats MongoDB error code 48 as an existing collection', async () => {
     'tournaments',
     'tournament_assets',
     'registrations',
-    'registration_documents'
+    'registration_documents',
+    'parent_child_relationships',
+    'staff_appointments',
+    'rounds',
+    'round_scores',
+    'standings_snapshots',
+    'notifications',
+    'announcements',
+    'queries',
+    'audit_logs',
+    'retention_jobs',
+    'staff_requests'
   ]);
   assert.deepEqual(indexCreations, expectedIndexes);
 });
@@ -163,13 +210,13 @@ test('repeated initialization tolerates existing collections and reapplies index
   await initializeMongo();
   await initializeMongo();
 
-  assert.equal(collectionCreations.length, 16);
-  assert.deepEqual(collectionCreations.slice(8), collectionCreations.slice(0, 8));
+  assert.equal(collectionCreations.length, 38);
+  assert.deepEqual(collectionCreations.slice(19), collectionCreations.slice(0, 19));
   assert.equal(indexCreations.length, expectedIndexes.length * 2);
   assert.deepEqual(indexCreations.slice(expectedIndexes.length), expectedIndexes);
 });
 
-test('sanitizes and rejects index creation failures', async () => {
+test('preserves safe index creation diagnostics and the original cause', async () => {
   const { database } = createDatabase({ failIndex: 'uq_users_email' });
   const initializeMongo = createMongoInitializer({
     connect: async () => {},
@@ -179,7 +226,11 @@ test('sanitizes and rejects index creation failures', async () => {
   await assert.rejects(initializeMongo(), (error) => {
     assert.match(error.message, /uq_users_email/);
     assert.match(error.message, /users/);
-    assert.doesNotMatch(error.message, /private connection data/);
+    assert.match(error.message, /duplicate key in registrations/);
+    assert.match(error.message, /code=11000/);
+    assert.match(error.message, /codeName=DuplicateKey/);
+    assert.equal(error.cause?.code, 11000);
+    assert.equal(error.cause?.codeName, 'DuplicateKey');
     return true;
   });
 });
